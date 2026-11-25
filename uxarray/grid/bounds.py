@@ -12,8 +12,6 @@ from uxarray.grid.geometry import pole_point_inside_polygon
 from uxarray.grid.utils import (
     _get_cartesian_face_edge_nodes,
     _get_spherical_face_edge_nodes,
-    all_elements_nan,
-    any_close_lat,
 )
 from uxarray.utils.parallel import parallel_njit
 
@@ -147,7 +145,9 @@ def _construct_face_bounds_array(
     is_latlonface: bool = False,
     is_face_GCA_list=None,
 ):
-    """Computes an array of face bounds."""
+    """Computes an array of face bounds.
+    Result has shape (n_face, 2, 2), representing (n_face, lat_lon, min_max).
+    """
     n_face = face_node_connectivity.shape[0]
     bounds_array = np.empty((n_face, 2, 2), dtype=np.float64)
 
@@ -172,12 +172,16 @@ def _construct_face_bounds_array(
             is_GCA_list = None
 
         # 3) Populate the bounds for the current face
-        bounds_array[face_idx] = _construct_face_bounds(
+        (lat_min, lat_max), (lon_min, lon_max) = _construct_face_bounds(
             cur_face_edge_nodes_cartesian,
             cur_face_edge_nodes_spherical,
             is_latlonface=is_latlonface,
             is_GCA_list=is_GCA_list,
         )
+        bounds_array[face_idx, 0, 0] = lat_min
+        bounds_array[face_idx, 0, 1] = lat_max
+        bounds_array[face_idx, 1, 0] = lon_min
+        bounds_array[face_idx, 1, 1] = lon_max
 
     return bounds_array
 
@@ -189,13 +193,13 @@ def _construct_face_bounds(
     is_latlonface=False,
     is_GCA_list=None,
 ):
-    """Compute the bounds of a single face."""
+    """Compute the bounds of a single face, returning ((lat_min, lat_max), (lon_min, lon_max))"""
     # Check if face_edges contains pole points
     has_north_pole = pole_point_inside_polygon(1, face_edges_xyz, face_edges_lonlat)
     has_south_pole = pole_point_inside_polygon(-1, face_edges_xyz, face_edges_lonlat)
 
-    # Initialize face_latlon_array with INT_FILL_VALUE
-    face_latlon_array = np.full((2, 2), np.nan, dtype=np.float64)
+    # Initialize latlonbox result: ((lat_min, lat_max), (lon_min, lon_max))
+    llb = ((np.nan, np.nan), (np.nan, np.nan))
 
     if has_north_pole or has_south_pole:
         # Initial assumption that the pole point is inside the face
@@ -248,14 +252,10 @@ def _construct_face_bounds(
                 n2_cart,
             ):
                 is_center_pole = False
-                face_latlon_array = insert_pt_in_latlonbox(
-                    face_latlon_array, new_pt_latlon
-                )
+                llb = insert_pt_in_latlonbox(llb, new_pt_latlon)
 
             # Insert the current node's lat/lon into the latlonbox
-            face_latlon_array = insert_pt_in_latlonbox(
-                face_latlon_array, np.array([node1_lat_rad, node1_lon_rad])
-            )
+            llb = insert_pt_in_latlonbox(llb, (node1_lat_rad, node1_lon_rad))
 
             # Determine extreme latitudes for GCA edges
             if is_GCA:
@@ -271,20 +271,17 @@ def _construct_face_bounds(
 
             # Insert latitudinal extremes based on pole presence
             if has_north_pole:
-                face_latlon_array = insert_pt_in_latlonbox(
-                    face_latlon_array, np.array([lat_min, node1_lon_rad])
-                )
-                face_latlon_array[0, 1] = np.pi / 2  # Upper latitude bound
+                llb = insert_pt_in_latlonbox(llb, (lat_min, node1_lon_rad))
+                # Upper latitude bound = pi/2 (North Pole)
+                llb = ((llb[0][0], np.pi / 2), (llb[1][0], llb[1][1]))
             else:
-                face_latlon_array = insert_pt_in_latlonbox(
-                    face_latlon_array, np.array([lat_max, node1_lon_rad])
-                )
-                face_latlon_array[0, 0] = -np.pi / 2  # Lower latitude bound
+                llb = insert_pt_in_latlonbox(llb, (lat_max, node1_lon_rad))
+                # Lower latitude bound = -pi/2 (South Pole)
+                llb = ((-np.pi / 2, llb[0][1]), (llb[1][0], llb[1][1]))
 
         # Adjust longitude bounds globally if the pole is centrally inside the polygon
         if is_center_pole:
-            face_latlon_array[1, 0] = 0.0
-            face_latlon_array[1, 1] = 2 * np.pi
+            llb = ((llb[0][0], llb[0][1]), (0.0, 2 * np.pi))
 
     else:
         # Normal Face
@@ -315,9 +312,7 @@ def _construct_face_bounds(
                 is_GCA = not is_latlonface or n1_cart[2] != n2_cart[2]
 
             # The node itself is always inside the box.
-            face_latlon_array = insert_pt_in_latlonbox(
-                face_latlon_array, np.array([node1_lat_rad, node1_lon_rad])
-            )
+            llb = insert_pt_in_latlonbox(llb, (node1_lat_rad, node1_lon_rad))
 
             # A great circle arc can reach a latitude beyond both of its
             # endpoints; that interior extreme widens the box.
@@ -332,18 +327,14 @@ def _construct_face_bounds(
                     abs(node1_lat_rad - lat_max) > ERROR_TOLERANCE
                     and abs(node2_lat_rad - lat_max) > ERROR_TOLERANCE
                 ):
-                    face_latlon_array = insert_pt_in_latlonbox(
-                        face_latlon_array, np.array([lat_max, node1_lon_rad])
-                    )
+                    llb = insert_pt_in_latlonbox(llb, (lat_max, node1_lon_rad))
                 if (
                     abs(node1_lat_rad - lat_min) > ERROR_TOLERANCE
                     and abs(node2_lat_rad - lat_min) > ERROR_TOLERANCE
                 ):
-                    face_latlon_array = insert_pt_in_latlonbox(
-                        face_latlon_array, np.array([lat_min, node1_lon_rad])
-                    )
+                    llb = insert_pt_in_latlonbox(llb, (lat_min, node1_lon_rad))
 
-    return face_latlon_array
+    return llb
 
 
 def _face_bounds_lat_degrees(bounds):
@@ -431,54 +422,50 @@ def insert_pt_in_latlonbox(old_box, new_pt, is_lon_periodic=True):
 
     Parameters
     ----------
-    old_box : np.ndarray
-        The original latitude-longitude box in radians, a 2x2 array:
-        [[min_lat, max_lat],
-         [left_lon, right_lon]].
-    new_pt : np.ndarray
-        The new latitude-longitude point in radians, an array: [lat, lon].
+    old_box : np.ndarray or iterable of 2 length-2 iterables
+        The original latitude-longitude box in radians: ((lat_min, lat_max), (lon_min, lon_max)).
+    new_pt : np.ndarray or iterable of length 2
+        The new latitude-longitude point in radians: (lat, lon).
     is_lon_periodic : bool, optional
         Flag indicating if the latitude-longitude box is periodic in longitude (default is True).
 
     Returns
     -------
-    np.ndarray
-        Updated latitude-longitude box including the new point in radians.
+    tuple of 2 length-2 tuples
+        Updated latitude-longitude box including the new point in radians:
+        ((lat_min, lat_max), (lon_min, lon_max)).
 
     Raises
     ------
     Exception
         If logic errors occur in the calculation process.
     """
-    # Check if the new point is a fill value
-    all_fill = all_elements_nan(new_pt)
-    if all_fill:
-        return old_box
-
-    # Create a copy of the old box
-    latlon_box = np.copy(old_box)
-
-    # Extract latitude and longitude from the new point
+    lat_min, lat_max = old_box[0]
+    lon_min, lon_max = old_box[1]
     lat_pt = new_pt[0]
     lon_pt = new_pt[1]
+
+    # No changes needed if the new point is a fill value
+    if np.isnan(lat_pt) and np.isnan(lon_pt):
+        return ((lat_min, lat_max), (lon_min, lon_max))
 
     # Normalize the longitude if it's not a fill value
     if not np.isnan(lon_pt):
         lon_pt = lon_pt % (2.0 * np.pi)
 
     # Check if the latitude range is uninitialized and update it
-    if np.isnan(old_box[0, 0]) and np.isnan(old_box[0, 1]):
-        latlon_box[0, 0] = lat_pt
-        latlon_box[0, 1] = lat_pt
+    if np.isnan(lat_min) and np.isnan(lat_max):
+        lat_min = lat_pt
+        lat_max = lat_pt
     else:
         # Update latitude range
-        latlon_box[0, 0] = min(latlon_box[0, 0], lat_pt)
-        latlon_box[0, 1] = max(latlon_box[0, 1], lat_pt)
+        lat_min = min(lat_min, lat_pt)
+        lat_max = max(lat_max, lat_pt)
 
     # Check if the longitude range is uninitialized and update it
-    if np.isnan(old_box[1, 0]) and np.isnan(old_box[1, 1]):
-        latlon_box[1, 0] = lon_pt
-        latlon_box[1, 1] = lon_pt
+    if np.isnan(lon_min) and np.isnan(lon_max):
+        lon_min = lon_pt
+        lon_max = lon_pt
     else:
         # Validate longitude point
         if not np.isnan(lon_pt) and (lon_pt < 0.0 or lon_pt > 2.0 * np.pi):
@@ -486,28 +473,33 @@ def insert_pt_in_latlonbox(old_box, new_pt, is_lon_periodic=True):
             # (numba complains about f-strings, so don't put `lon_pt` value in message.)
 
         # Check for pole points
-        is_pole_point = False
-        if np.isnan(lon_pt) and any_close_lat(lat_pt, ERROR_TOLERANCE):
-            is_pole_point = True
+        NORTH_POLE_LAT = 0.5 * np.pi
+        SOUTH_POLE_LAT = -0.5 * np.pi
+        is_north_pole = False
+        is_south_pole = False
+        if np.isnan(lon_pt):
+            is_north_pole = np.isclose(lat_pt, NORTH_POLE_LAT, ERROR_TOLERANCE)
+            if not is_north_pole:
+                is_south_pole = np.isclose(lat_pt, SOUTH_POLE_LAT, ERROR_TOLERANCE)
 
-        if is_pole_point:
-            # Update latitude for pole points
-            if np.isclose(lat_pt, 0.5 * np.pi, ERROR_TOLERANCE):
-                latlon_box[0, 1] = 0.5 * np.pi  # Update max_lat for North Pole
-            elif np.isclose(lat_pt, -0.5 * np.pi, ERROR_TOLERANCE):
-                latlon_box[0, 0] = -0.5 * np.pi  # Update min_lat for South Pole
+        if is_north_pole:
+            lat_max = NORTH_POLE_LAT
+        elif is_south_pole:
+            lat_min = SOUTH_POLE_LAT
         else:
             # Update longitude range based on periodicity
             if not is_lon_periodic:
                 # Non-periodic: straightforward min and max updates
-                latlon_box[1, 0] = min(latlon_box[1, 0], lon_pt)
-                latlon_box[1, 1] = max(latlon_box[1, 1], lon_pt)
+                # latlon_box[1, 0] = min(latlon_box[1, 0], lon_pt)
+                # latlon_box[1, 1] = max(latlon_box[1, 1], lon_pt)
+                lon_min = min(lon_min, lon_pt)
+                lon_max = max(lon_max, lon_pt)
             else:
                 # Periodic longitude handling
                 # Determine if the new point extends the current longitude range
                 # considering the periodic boundary at 2*pi
-                left_lon = latlon_box[1, 0]
-                right_lon = latlon_box[1, 1]
+                left_lon = lon_min
+                right_lon = lon_max
 
                 # Check if the current box wraps around
                 wraps_around = left_lon > right_lon
@@ -518,63 +510,44 @@ def insert_pt_in_latlonbox(old_box, new_pt, is_lon_periodic=True):
                         # Decide to extend either the left or the right
                         # Calculate the new width for both possibilities
                         # Option 1: Extend the left boundary to lon_pt
-                        box_a = np.copy(latlon_box)
-                        box_a[1, 0] = lon_pt
-                        d_width_a = _get_latlonbox_width(box_a)
-
+                        d_width_a = _get_lon_width(lon_pt, right_lon)
                         # Option 2: Extend the right boundary to lon_pt
-                        box_b = np.copy(latlon_box)
-                        box_b[1, 1] = lon_pt
-                        d_width_b = _get_latlonbox_width(box_b)
-
+                        d_width_b = _get_lon_width(left_lon, lon_pt)
                         # Ensure widths are non-negative
                         if (d_width_a < 0.0) or (d_width_b < 0.0):
                             raise AssertionError(
                                 "Logic error in longitude box width calculation: computed negative width"
                             )
-
                         # Choose the box with the smaller width
                         if d_width_a < d_width_b:
-                            latlon_box = box_a
+                            lon_min = lon_pt
                         else:
-                            latlon_box = box_b
+                            lon_max = lon_pt
                 else:
                     # If the box does not wrap around, simply update min or max longitude
                     if lon_pt < left_lon or lon_pt > right_lon:
                         # Calculate the new width for both possibilities
                         # Option 1: Extend the left boundary to lon_pt
-                        box_a = np.copy(latlon_box)
-                        box_a[1, 0] = lon_pt
-                        d_width_a = _get_latlonbox_width(box_a)
-
+                        d_width_a = _get_lon_width(lon_pt, right_lon)
                         # Option 2: Extend the right boundary to lon_pt
-                        box_b = np.copy(latlon_box)
-                        box_b[1, 1] = lon_pt
-                        d_width_b = _get_latlonbox_width(box_b)
-
+                        d_width_b = _get_lon_width(left_lon, lon_pt)
                         # Ensure widths are non-negative
                         if (d_width_a < 0.0) or (d_width_b < 0.0):
                             raise AssertionError(
                                 "Logic error in longitude box width calculation: computed negative width"
                             )
-
                         # Choose the box with the smaller width
                         if d_width_a < d_width_b:
-                            latlon_box = box_a
+                            lon_min = lon_pt
                         else:
-                            latlon_box = box_b
+                            lon_max = lon_pt
 
-    return latlon_box
+    return ((lat_min, lat_max), (lon_min, lon_max))
 
 
 @njit(cache=True)
-def _get_latlonbox_width(latlonbox_rad):
-    """Calculate the width of a latitude-longitude box in radians. The box
-    should be represented by a 2x2 array in radians and lon0 represent the
-    "left" side of the box. while lon1 represent the "right" side of the box.
-
-    This function computes the width of a given latitude-longitude box. It
-    accounts for periodicity in the longitude direction.
+def _get_lon_width(lon0, lon1):
+    """Calculate the width of a longitude range in radians, accounting for periodicity.
 
     Non-Periodic Longitude: This is the usual case where longitude values are considered within a fixed range,
             typically between -180 and 180 degrees, or 0 and 360 degrees.
@@ -587,10 +560,10 @@ def _get_latlonbox_width(latlonbox_rad):
 
     Parameters
     ----------
-    latlonbox_rad : np.ndarray
-        A latitude-longitude box represented by a 2x2 array in radians and lon0 represent the "left" side of the box.
-        while lon1 represent the "right" side of the box:
-        [[lat_0, lat_1], [lon_0, lon_1]].
+    lon0: float
+        The "left" side of the box, in radians
+    lon1: float
+        The "right" side of the box, in radians
 
     Returns
     -------
@@ -606,8 +579,6 @@ def _get_latlonbox_width(latlonbox_rad):
         If the input longitude range is flagged as periodic but in the form [lon0, lon1] where lon0 < lon1.
         The function will automatically use the is_lon_periodic=False instead.
     """
-    lon0, lon1 = latlonbox_rad[1]
-
     if lon0 != INT_FILL_VALUE:
         lon0 = np.mod(lon0, 2 * np.pi)
     if lon1 != INT_FILL_VALUE:
