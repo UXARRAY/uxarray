@@ -5,7 +5,27 @@ from uxarray.constants import INT_DTYPE, INT_FILL_VALUE
 from uxarray.conventions import ugrid
 from uxarray.errors import GridInvalidError
 from uxarray.grid.connectivity import _replace_fill_values
-from uxarray.grid.coordinates import _ANGULAR_UNITS, _RADIAN_UNITS
+from uxarray.grid.coordinates import (
+    _ANGULAR_UNITS,
+    _LAT_UNITS,
+    _LON_UNITS,
+    _RADIAN_UNITS,
+)
+
+
+def _units(attrs):
+    units = attrs.get("units", "")
+    return units.strip().lower() if isinstance(units, str) else ""
+
+
+def _cf_role(attrs):
+    """'lon', 'lat' or None. CF 1.11 4.1/4.2 identify latitude and longitude by
+    their units; standard_name is an optional extra."""
+    if attrs.get("standard_name") == "longitude" or _units(attrs) in _LON_UNITS:
+        return "lon"
+    if attrs.get("standard_name") == "latitude" or _units(attrs) in _LAT_UNITS:
+        return "lat"
+    return None
 
 
 def _is_geographic(ds, names):
@@ -13,7 +33,7 @@ def _is_geographic(ds, names):
     names or length units), so they can be read as longitude and latitude."""
     return all(
         not str(ds[name].attrs.get("standard_name", "")).startswith("projection_")
-        and ds[name].attrs.get("units", "").lower() in _ANGULAR_UNITS | {""}
+        and _units(ds[name].attrs) in _ANGULAR_UNITS | {""}
         for name in names
     )
 
@@ -38,17 +58,23 @@ def _read_ugrid(ds):
         if attribute not in ds["grid_topology"].attrs:
             continue
         names = ds["grid_topology"].attrs[attribute].split()
-        geographic = {ds[name].attrs.get("standard_name"): name for name in names}
-        if "longitude" in geographic and "latitude" in geographic:
-            lon_name, lat_name = geographic["longitude"], geographic["latitude"]
+        roles = {name: _cf_role(ds[name].attrs) for name in names}
+        lons = [name for name in names if roles[name] == "lon"]
+        lats = [name for name in names if roles[name] == "lat"]
+        if len(lons) == 1 and len(lats) == 1:
+            lon_name, lat_name = lons[0], lats[0]
         elif len(names) == 2 and (location == "node" or _is_geographic(ds, names)):
-            # Legacy positional handling. Projected nodes are kept on this path so
-            # that Grid can detect and warn about them.
-            lon_name, lat_name = names
+            # Positional, unless the one coordinate that is identified says
+            # otherwise. Projected nodes stay on this path so Grid can warn.
+            if lats == [names[0]] or lons == [names[1]]:
+                lat_name, lon_name = names
+            else:
+                lon_name, lat_name = names
         elif location == "node":
             raise GridInvalidError(
-                "UGRID node_coordinates must name a longitude and latitude "
-                "(standard_name='longitude' and 'latitude') or exactly two coordinates."
+                "UGRID node_coordinates must identify one longitude and one latitude "
+                "(standard_name 'longitude'/'latitude' or units such as "
+                "'degrees_east'/'degrees_north'), or name exactly two coordinates."
             )
         else:
             lon_name = lat_name = None
@@ -58,7 +84,7 @@ def _read_ugrid(ds):
         if lon_name is None:
             continue
         for name in (lon_name, lat_name):
-            if ds[name].attrs.get("units", "").lower() in _RADIAN_UNITS:
+            if _units(ds[name].attrs) in _RADIAN_UNITS:
                 ds[name] = np.rad2deg(ds[name]).assign_attrs(
                     {**ds[name].attrs, "units": "degrees"}
                 )

@@ -671,20 +671,26 @@ def _construct_edge_centroids(node_x, node_y, node_z, edge_node_conn):
     return _normalize_xyz(centroid_x, centroid_y, centroid_z)
 
 
-_ANGULAR_UNITS = {
+# CF 1.11 4.1/4.2 units for latitude and longitude, lowercased for comparison.
+_LON_UNITS = {
     "degrees_east",
     "degree_east",
     "degree_e",
+    "degrees_e",
+    "degreee",
+    "degreese",
+}
+_LAT_UNITS = {
     "degrees_north",
     "degree_north",
     "degree_n",
-    "degrees",
-    "degree",
-    "deg",
-    "rad",
-    "radian",
-    "radians",
+    "degrees_n",
+    "degreen",
+    "degreesn",
 }
+_ANGULAR_UNITS = (
+    _LON_UNITS | _LAT_UNITS | {"degrees", "degree", "deg", "rad", "radian", "radians"}
+)
 _RADIAN_UNITS = {"rad", "radian", "radians"}
 _LENGTH_UNITS = {"m", "km", "meter", "meters", "metre", "metres", "ft", "feet"}
 

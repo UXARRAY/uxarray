@@ -134,3 +134,50 @@ def test_face_coordinates_used_only_when_geographic(units, used):
     ds.mesh.attrs["face_coordinates"] = "cx cy"
     grid = ux.open_grid(ds)
     assert (grid.face_lon.values[0] == 0.3) == used
+
+
+def test_coordinates_selected_by_cf_units():
+    ds = _mesh()
+    ds.x.attrs["units"] = "degrees_east"
+    ds.y.attrs["units"] = "degrees_north"
+    ds.mesh.attrs["node_coordinates"] = "y x"
+    grid = ux.open_grid(ds)
+    np.testing.assert_array_equal(grid.node_lon.values, ds.x.values)
+    np.testing.assert_array_equal(grid.node_lat.values, ds.y.values)
+
+
+def test_single_identified_coordinate_orders_positional_pair():
+    ds = _mesh()
+    ds.y.attrs["units"] = "degrees_north"
+    ds.mesh.attrs["node_coordinates"] = "y x"
+    grid = ux.open_grid(ds)
+    np.testing.assert_array_equal(grid.node_lat.values, ds.y.values)
+
+
+def test_non_string_units_are_ignored():
+    ds = _mesh()
+    ds.x.attrs["units"] = ds.y.attrs["units"] = 1
+    grid = ux.open_grid(ds)
+    np.testing.assert_array_equal(grid.node_lon.values, ds.x.values)
+
+
+@pytest.mark.parametrize("chunks", [None, {}])
+def test_radian_face_and_edge_coordinates_converted(tmp_path, chunks):
+    ds = _mesh()
+    ds["edges"] = (("edg", "two"), [[0, 1], [1, 2], [2, 0]], {"start_index": 0})
+    ds["cx"] = ("cells", [np.pi / 4], {"units": "radians"})
+    ds["cy"] = ("cells", [np.pi / 2], {"units": "radians"})
+    ds["ex"] = ("edg", [np.pi / 2] * 3, {"units": "rad"})
+    ds["ey"] = ("edg", [np.pi / 2] * 3, {"units": "rad"})
+    ds.mesh.attrs.update(
+        face_coordinates="cx cy", edge_coordinates="ex ey", edge_node_connectivity="edges"
+    )
+    path = tmp_path / "radians.nc"
+    ds.to_netcdf(path)
+    grid = ux.open_grid(path, chunks=chunks)
+    if chunks is not None:
+        assert grid._ds.face_lat.chunks is not None
+    np.testing.assert_allclose(grid.face_lon.values, [45.0])
+    np.testing.assert_allclose(grid.face_lat.values, [90.0])
+    np.testing.assert_allclose(grid.edge_lat.values, [90.0] * 3)
+    assert grid.face_lat.attrs["units"] == grid.edge_lon.attrs["units"] == "degrees"
