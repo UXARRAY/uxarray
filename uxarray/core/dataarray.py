@@ -2024,7 +2024,11 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         Example
         -------
-        >>> uxds["var"].laplacian()
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("mpas-dyamond-30km-gradient")
+        >>> lap = uxds["gaussian"].laplacian()
+        >>> lap.dims
+        ('n_face',)
         """
         # Compute the gradient of the scalar field
         grad_q_zonal, grad_q_meridional = _compute_gradient(
