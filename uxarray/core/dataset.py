@@ -844,7 +844,7 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
 
         Access the integral of a single variable (approximately 4*pi)
 
-        >>> float(integral["psi"])  # doctest: +NUMBER
+        >>> integral["psi"].item()  # doctest: +NUMBER
         12.5664
         """
         integrated_vars = {}

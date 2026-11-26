@@ -403,12 +403,35 @@ class Grid:
 
         Examples
         --------
+        Write two square polygons to a GeoJSON file and read them back
+
+        >>> import json
+        >>> import os
+        >>> import tempfile
         >>> import uxarray as ux
-        >>> grid = ux.Grid.from_file(
-        ...     "test/meshfiles/shp/5poly/5poly.shp", backend="geopandas"
-        ... )
+        >>> squares = {
+        ...     "type": "FeatureCollection",
+        ...     "features": [
+        ...         {
+        ...             "type": "Feature",
+        ...             "properties": {},
+        ...             "geometry": {
+        ...                 "type": "Polygon",
+        ...                 "coordinates": [
+        ...                     [[x, 0], [x + 10, 0], [x + 10, 10], [x, 10], [x, 0]]
+        ...                 ],
+        ...             },
+        ...         }
+        ...         for x in (0, 10)
+        ...     ],
+        ... }
+        >>> with tempfile.TemporaryDirectory() as tmp:
+        ...     path = os.path.join(tmp, "squares.geojson")
+        ...     with open(path, "w") as f:
+        ...         json.dump(squares, f)
+        ...     grid = ux.Grid.from_file(path, backend="geopandas")
         >>> grid.n_face
-        5
+        2
 
         Note
         ----

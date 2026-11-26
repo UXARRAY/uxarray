@@ -464,26 +464,27 @@ def open_dataset(
 
     Examples
     --------
-    Open a dataset with a grid file and data file
-
     >>> import uxarray as ux
     >>> grid_path = ux.tutorial.file_path("outCSne30-vortex", "grid")
     >>> data_path = ux.tutorial.file_path("outCSne30-vortex", "data")
+    >>> combined_path = ux.tutorial.file_path("mpas-QU-oQU480", "grid")
+    >>> other_path = ux.tutorial.file_path("outCSne30-timeseries", "data")
+
+    1. Open a dataset with a grid file and data file
+
     >>> ux_ds = ux.open_dataset(grid_path, data_path)
     >>> ux_ds["psi"].dims
     ('n_face',)
 
-    Open a dataset stored in a single combined grid-and-data file
+    2. Open a dataset stored in a single combined grid-and-data file
 
-    >>> combined_path = "test/meshfiles/mpas/QU/oQU480.231010.nc"
     >>> ux_ds = ux.open_dataset(combined_path)
     >>> "bottomDepth" in ux_ds
     True
 
-    Reuse one grid for two data files containing different variables
+    3. Reuse one grid for two data files on the same mesh
 
     >>> uxgrid = ux.open_grid(grid_path)
-    >>> other_path = "test/meshfiles/ugrid/outCSne30/outCSne30_var2.nc"
     >>> vortex = ux.open_dataset(uxgrid, data_path)
     >>> other = ux.open_dataset(uxgrid, other_path)
     >>> vortex.uxgrid is other.uxgrid
@@ -616,26 +617,23 @@ def open_mfdataset(
     Open grid file along with multiple data files (two or more)
 
     >>> import uxarray as ux
-    >>> grid_path = ux.tutorial.file_path("outCSne30-vortex", "grid")
-    >>> data_dir = "test/meshfiles/ugrid/outCSne30"
-    >>> data_paths = [
-    ...     f"{data_dir}/outCSne30_vortex.nc",
-    ...     f"{data_dir}/outCSne30_var2.nc",
-    ... ]
+    >>> grid_path = ux.tutorial.file_path("quad-hexagon-random", "grid")
+    >>> data_paths = ux.tutorial.file_paths("quad-hexagon-random")
+    >>> data_dir = data_paths[0].parent
 
-    1. Open from an explicit list of two files containing different variables
+    1. Open from an explicit list of files containing different variables
 
     >>> ux_ds = ux.open_mfdataset(grid_path, data_paths)
     >>> sorted(ux_ds.data_vars)
-    ['psi', 'var2']
+    ['random_data_edge', 'random_data_face', 'random_data_node']
 
-    2. Open from a string glob matching both files
+    2. Open from a string glob matching the same files
 
-    >>> ux_ds = ux.open_mfdataset(grid_path, f"{data_dir}/outCSne30_v*.nc")
+    >>> ux_ds = ux.open_mfdataset(grid_path, f"{data_dir}/random-*-data.nc")
     >>> sorted(ux_ds.data_vars)
-    ['psi', 'var2']
+    ['random_data_edge', 'random_data_face', 'random_data_node']
 
-    3. Reuse an existing grid with the same two data files
+    3. Reuse an existing grid with the same data files
 
     >>> uxgrid = ux.open_grid(grid_path)
     >>> ux_ds = ux.open_mfdataset(uxgrid, data_paths)
