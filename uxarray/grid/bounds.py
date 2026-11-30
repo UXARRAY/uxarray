@@ -13,6 +13,10 @@ from uxarray.grid.utils import (
     _get_cartesian_face_edge_nodes,
     _get_spherical_face_edge_nodes,
 )
+from uxarray.utils.numba_math import (
+    _numba_abs3,
+    _numba_sub3,
+)
 from uxarray.utils.parallel import parallel_njit
 
 
@@ -205,20 +209,12 @@ def _construct_face_bounds(
         # Initial assumption that the pole point is inside the face
         is_center_pole = True
 
-        pole_point_xyz = np.zeros(3, dtype=np.float64)
-        pole_point_lonlat = np.zeros(2, dtype=np.float64)
-        new_pt_latlon = np.zeros(2, dtype=np.float64)
-
         if has_north_pole:
-            pole_point_xyz[2] = 1.0  # [0.0, 0.0, 1.0]
-            pole_point_lonlat[1] = np.pi / 2  # [0.0, pi/2]
-            new_pt_latlon[0] = np.pi / 2  # [pi/2, nan]
-            new_pt_latlon[1] = np.nan
+            pole_point_xyz = (0.0, 0.0, 1.0)
+            new_pt_latlon = (np.pi / 2, np.nan)
         else:
-            pole_point_xyz[2] = -1.0  # [0.0, 0.0, -1.0]
-            pole_point_lonlat[1] = -np.pi / 2  # [0.0, -pi/2]
-            new_pt_latlon[0] = -np.pi / 2  # [-pi/2, nan]
-            new_pt_latlon[1] = np.nan
+            pole_point_xyz = (0.0, 0.0, -1.0)
+            new_pt_latlon = (-np.pi / 2, np.nan)
 
         for i in range(face_edges_xyz.shape[0]):
             edge_xyz = face_edges_xyz[i]
@@ -245,7 +241,7 @@ def _construct_face_bounds(
                 is_GCA = not is_latlonface or n1_cart[2] != n2_cart[2]
 
             # Check if the node matches the pole point or if the pole point is within the edge
-            max_abs_diff = np.max(np.abs(n1_cart - pole_point_xyz))
+            max_abs_diff = max(_numba_abs3(_numba_sub3(n1_cart, pole_point_xyz)))
             if max_abs_diff <= ERROR_TOLERANCE or point_within_gca(
                 pole_point_xyz,
                 n1_cart,
