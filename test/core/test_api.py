@@ -493,6 +493,7 @@ def test_open_dataset_geopandas(gridpath, tmp_path):
     data.to_netcdf(data_path)
 
     uxdsA = ux.open_dataset(grid_path, data_path)
+    assert np.all(uxdsA["simple_arange"] == np.arange(grid.n_face))
 
     ## passing kwargs checks:
     # merge_coincident_nodes is silently ignored for geopandas files
