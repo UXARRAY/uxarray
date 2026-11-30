@@ -116,9 +116,6 @@ def _numba_cross3(u, v):
     return (cx, cy, cz)
 
 
-# ------- matrix arithmetic ------- #
-
-
 @njit(cache=True, inline="always")
 def _numba_diff_of_products3(u, a, v, b):
     """component-wise u * a - v * b for 3-vectors u, v and scalars a, b, without cancellation.
@@ -138,6 +135,9 @@ def _numba_diff_of_products3(u, a, v, b):
     h1, l1 = diff_of_products(u[1], a, v[1], b)
     h2, l2 = diff_of_products(u[2], a, v[2], b)
     return (h0, h1, h2), (l0, l1, l2)
+
+
+# ------- matrix arithmetic ------- #
 
 
 @njit(cache=True)
