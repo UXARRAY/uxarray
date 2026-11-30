@@ -481,6 +481,41 @@ def test_open_grid_geopandas_uppercase_extension(gridpath, tmp_path):
     assert uxgrid.source_grid_spec == "Shapefile"
 
 
+def test_open_dataset_geopandas(gridpath, tmp_path):
+    """Calling open_dataset with a geopandas file must not crash (see #1754),
+    unless chunking or passing unsupported kwargs.
+    """
+    # No easy-to-access geopandas meshfile with data, so making a simple example here:
+    grid_path = gridpath("shp", "cb_2018_us_nation_20m", "cb_2018_us_nation_20m.shp")
+    data_path = tmp_path / "data.nc"
+    grid = ux.open_grid(grid_path)
+    data = xr.Dataset({"simple_arange": ("n_face", np.arange(grid.n_face))})
+    data.to_netcdf(data_path)
+
+    uxdsA = ux.open_dataset(grid_path, data_path)
+
+    ## passing kwargs checks:
+    # merge_coincident_nodes is silently ignored for geopandas files
+    for val in [True, False, None, "a completely unexpected value"]:
+        ds = ux.open_dataset(grid_path, data_path, grid_kwargs={"merge_coincident_nodes": val})
+        assert ds.equals(uxdsA)
+    # chunks must be ignored whenever chunk_grid=False
+    chunk_vals = [{}, "auto", -1, {"n_face": 10}]
+    for val in chunk_vals + [None]:
+        ds = ux.open_dataset(grid_path, data_path, chunks=val, chunk_grid=False)
+        assert ds.equals(uxdsA)
+    # passing non-ignored chunks must cause crash
+    for val in chunk_vals:
+        with pytest.raises(TypeError, match=r"geopandas .+ got unexpected keyword argument"):
+            ux.open_dataset(grid_path, data_path, chunks=val)
+    # a kwarg like `cache` is used by xr.open_dataset() but
+    # not passed to open_grid() by default, so it should not cause crash here
+    ux.open_dataset(grid_path, data_path, cache=False)
+    # but it should cause crash if passed via grid_kwargs
+    with pytest.raises(TypeError, match=r"geopandas .+ got unexpected keyword argument"):
+        ux.open_dataset(grid_path, data_path, cache=False, grid_kwargs={"cache": False})
+
+
 def test_copy_dataset(gridpath, datasetpath):
     """Loads a single dataset with its grid topology file using uxarray's
     open_dataset call and make a copy of the object."""

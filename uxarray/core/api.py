@@ -41,6 +41,8 @@ def open_grid(
     grid_filename_or_obj: str | os.PathLike[Any] | dict | xr.Dataset,
     chunks=None,
     use_dual: bool = False,
+    *,
+    return_chunks=False,
     **kwargs: dict[str, Any],
 ):
     """Constructs and returns a ``Grid`` from a grid file.
@@ -70,6 +72,10 @@ def open_grid(
         See dask chunking for more details.
     use_dual : bool, optional
         Specify whether to use the primal (use_dual=False) or dual (use_dual=True) mesh if the file type is MPAS
+    return_chunks : bool, default=False
+        Whether to also return chunks. If True, returns ``(grid, chunks)``,
+        with ``chunks`` usually equivalent to the input ``chunks``,
+        but possibly corrected to match the grid's dimensions.
     merge_coincident_nodes : bool, default=True
         Passed through ``**kwargs`` for dataset and file inputs, except for geopandas files
         (where it is silently ignored). Set to False to preserve original node connectivity,
@@ -108,28 +114,27 @@ def open_grid(
         # crash if any unsupported-for-geopandas kwargs were provided.
         # (intentionally silently ignore merge_coincident_nodes; see docstring)
         kwargs.pop("merge_coincident_nodes", None)
-        # special handling for chunks/chunk_grid; no need to crash whenever chunk_grid=False.
-        _got_chunk_grid_kw = ["chunk_grid"] if "chunk_grid" in kwargs else []
-        chunk_grid = kwargs.pop("chunk_grid", chunks is not None)
-        _got_chunk_kw = (["chunks"] + _got_chunk_grid_kw) if chunk_grid else []
+        # special case for chunks/chunk_grid kwargs: ignore if values imply no chunking.
+        _chunk_grid = kwargs.pop("chunk_grid", True)
+        _chunking = chunks is not None and _chunk_grid
+        _got_kw = list(kwargs.keys()) + (["chunks"] if _chunking else [])
         # generic kw handling
-        _got_kw = list(kwargs.keys()) + _got_chunk_kw
         if len(_got_kw) > 0:
-            raise TypeError(
-                f"open_grid() for geopandas files (extension one of: {Grid._GEOPANDAS_FILE_EXTENSIONS}) "
-                f"got unexpected keyword argument(s) {_got_kw!r}, when filepath={grid_filename_or_obj!r}."
+            errmsg = (
+                f"open_grid() for geopandas files (extension one of: {set(Grid._GEOPANDAS_FILE_EXTENSIONS)}) "
+                f"got unexpected keyword argument(s) {_got_kw!r}, when"
             )
+            if _chunking:
+                errmsg += " chunk_grid=True, chunks is not None, and"
+            errmsg += " filepath={grid_filename_or_obj!r}."
+            raise TypeError(errmsg)
         # geopandas doesn't support chunking; force chunks=None to avoid match_chunks_to_ugrid() below.
         chunks = None
 
     # kwargs bookkeeping
-    data_chunks = kwargs.pop("data_chunks", None)
-    if data_chunks is not None:
-        chunks = match_chunks_to_ugrid(grid_filename_or_obj, data_chunks)
-    elif chunks is not None:
+    if chunks is not None:
         chunks = match_chunks_to_ugrid(grid_filename_or_obj, chunks)
 
-    return_chunks = kwargs.pop("return_chunks", False)
     chunk_grid = kwargs.pop("chunk_grid", chunks is not None)
     grid_chunks = chunks if chunk_grid else None
     merge_coincident_nodes = kwargs.pop("merge_coincident_nodes", True)
