@@ -1776,13 +1776,12 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         Example
         -------
-        Use the gradient of a Gaussian as the vector field.
+        Use the Gaussian and inverse Gaussian as illustrative vector components.
 
         >>> import uxarray as ux
         >>> uxds = ux.tutorial.open_dataset("mpas-dyamond-30km-gradient")
-        >>> grad = uxds["gaussian"].gradient()
-        >>> u_component = grad["zonal_gradient"]
-        >>> v_component = grad["meridional_gradient"]
+        >>> u_component = uxds["gaussian"]
+        >>> v_component = uxds["inverse_gaussian"]
         >>> curl_field = u_component.curl(v_component)
         >>> curl_field.dims
         ('n_face',)
@@ -1903,13 +1902,12 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         Example
         -------
-        Use the gradient of a Gaussian as the vector field.
+        Use the Gaussian and inverse Gaussian as illustrative vector components.
 
         >>> import uxarray as ux
         >>> uxds = ux.tutorial.open_dataset("mpas-dyamond-30km-gradient")
-        >>> grad = uxds["gaussian"].gradient()
-        >>> u_component = grad["zonal_gradient"]
-        >>> v_component = grad["meridional_gradient"]
+        >>> u_component = uxds["gaussian"]
+        >>> v_component = uxds["inverse_gaussian"]
         >>> div_field = u_component.divergence(v_component)
         >>> div_field.dims
         ('n_face',)
