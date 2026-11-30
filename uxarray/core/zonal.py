@@ -202,10 +202,9 @@ def _compute_band_overlap_area(
     # Add face vertices that lie within the band
     for e in range(face_edges_xyz.shape[0]):
         vertex = face_edges_xyz[e, 0]  # First point of edge
-        if z_min <= vertex[2] <= z_max:
-            if point_count < max_points:
-                polygon_points[point_count] = vertex
-                point_count += 1
+        if z_min <= vertex[2] <= z_max and point_count < max_points:
+            polygon_points[point_count] = vertex
+            point_count += 1
 
     if point_count < 3:
         return 0.0
@@ -263,7 +262,10 @@ def _compute_face_band_weights(uxgrid, bands):
     """
     bands = np.asarray(bands, dtype=float)
     if bands.ndim != 1 or bands.size < 2:
-        raise DimensionError("bands must be 1D with at least two edges")
+        raise DimensionError(
+            "bands must be 1D with at least two values; "
+            f"got bands with ndim={bands.ndim}, size={bands.size}."
+        )
     if np.any(np.diff(bands) < 0):
         raise ValueError(
             f"bands must be monotonic non-decreasing; got diff(bands)={np.diff(bands)}"

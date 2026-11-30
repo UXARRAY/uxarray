@@ -4,14 +4,16 @@ import numpy as np
 import xarray as xr
 from numba import njit, prange
 
-from uxarray.constants import INT_DTYPE, INT_FILL_VALUE
+from uxarray.constants import ERROR_TOLERANCE, INT_DTYPE, INT_FILL_VALUE
 from uxarray.conventions import ugrid
+from uxarray.errors import GridInvalidError
 from uxarray.grid.utils import (
     _build_pair_index,
     _count_unique_in_bucket,
     _search_bucket,
     _sort_bucket,
 )
+from uxarray.utils.parallel import parallel_njit
 
 
 def close_face_nodes(face_node_connectivity, n_face, n_max_face_nodes):
@@ -302,7 +304,7 @@ def _emit_bucket_edges(
         face_edge_flat[half_edge_slot[i]] = edge_idx
 
 
-@njit(cache=True, parallel=True, nogil=True)
+@parallel_njit
 def _build_edge_node_connectivity(face_node_connectivity, n_nodes_per_face, n_node):
     """Constructs the ``edge_node_connectivity`` variable, which represents the indices of the two nodes that make up
     each edge. Additionally, the ``face_edge_connectivity`` is derived during construction,  which represents the
@@ -456,7 +458,7 @@ def _populate_face_edge_connectivity(grid):
     )
 
 
-@njit(cache=True, parallel=True, nogil=True)
+@parallel_njit
 def _build_face_edge_connectivity(
     face_node_connectivity, n_nodes_per_face, edge_node_connectivity, n_node
 ):
@@ -510,12 +512,319 @@ def _build_face_edge_connectivity(
     return face_edge_connectivity
 
 
+def _collapse_repeated_face_corners(
+    face_node_connectivity, canonical_values, row_offset=0
+):
+    """Collapse consecutive (cyclically) repeated corners in each face row.
+
+    Remapping two originally-distinct, now-coincident corners of the same
+    face to a single canonical node can leave that node referenced twice in
+    a row, e.g. a quad (A, P, P, B) at a merged pole -- a triangle stored as
+    a 4-column row with one corner repeated. This pads it back down to
+    (A, P, B, FILL) so it is treated as the triangle it actually is.
+    Nonconsecutive repeats are invalid; collapsed pole rows are preserved.
+
+    Only rows containing a value in ``canonical_values`` (nodes that
+    absorbed at least one duplicate) are inspected, since no other row can
+    have gained a repeat from the remap.
+
+    Parameters
+    ----------
+    face_node_connectivity : np.ndarray
+        ``(n_face, n_max_face_nodes)`` corner indices, already remapped to
+        canonical nodes and padded with ``INT_FILL_VALUE``.
+    canonical_values : np.ndarray
+        1-D array of the canonical node indices that absorbed a duplicate.
+    row_offset : int, default=0
+        Global index of the first row, used only so the error message names
+        the right face when called on one dask block.
+
+    Returns
+    -------
+    np.ndarray
+        The input is never modified in place. A modified copy is returned if
+        any row changed, otherwise the input object itself.
+    """
+    if len(canonical_values) == 0:
+        return face_node_connectivity
+
+    affected_rows = np.flatnonzero(
+        np.isin(face_node_connectivity, canonical_values).any(axis=1)
+    )
+    if len(affected_rows) == 0:
+        return face_node_connectivity
+
+    face_node_connectivity = face_node_connectivity.copy()
+    for row_index in affected_rows:
+        row = face_node_connectivity[row_index]
+        valid = row != INT_FILL_VALUE
+        n_valid = int(valid.sum())
+        if n_valid <= 1:
+            continue
+
+        corners = row[:n_valid]
+        keep = corners != np.roll(corners, 1)
+        compacted = corners[keep]
+        n_distinct = len(np.unique(compacted))
+        if n_distinct < 3:
+            # Some SCRIP/OASIS grids intentionally encode collapsed pole rows.
+            # Leave those rows unchanged rather than turning a valid file into
+            # a construction error; downstream code already handles them.
+            continue
+        if n_distinct != len(compacted):
+            raise GridInvalidError(
+                f"Face {row_offset + row_index} has nonconsecutive repeated corners after "
+                "coincident-node merging."
+            )
+        if keep.all():
+            continue
+
+        new_row = np.full_like(row, INT_FILL_VALUE)
+        new_row[: len(compacted)] = compacted
+        face_node_connectivity[row_index] = new_row
+
+    return face_node_connectivity
+
+
+def _canonicalize_block(block, lookup, canonical_values, block_info=None):
+    """Canonicalize one block of node-index connectivity.
+
+    Parameters
+    ----------
+    block : np.ndarray
+        ``(n_rows, n_cols)`` node indices padded with ``INT_FILL_VALUE``.
+    lookup : np.ndarray
+        ``(n_node,)`` array where ``lookup[i]`` is the canonical node for ``i``.
+    canonical_values : np.ndarray or None
+        See ``_collapse_repeated_face_corners``. ``None`` skips the collapse.
+    block_info : dict, optional
+        Supplied by ``map_blocks``; gives the global row offset of ``block``.
+
+    Returns
+    -------
+    np.ndarray
+        A new array with the same shape and dtype as ``block``.
+    """
+    # Copy so the in-place remap below does not modify the caller's array.
+    out = np.array(block, copy=True)
+    valid = out != INT_FILL_VALUE
+    out[valid] = lookup[out[valid]]
+    if canonical_values is not None:
+        row_offset = block_info[0]["array-location"][0][0] if block_info else 0
+        out = _collapse_repeated_face_corners(out, canonical_values, row_offset)
+    return out
+
+
+def _canonicalize_connectivity(connectivity, lookup, canonical_values=None):
+    """Remap node indices through ``lookup`` and, if ``canonical_values`` is
+    given, collapse repeated face corners.
+
+    Both steps are row-local, so dask-backed connectivity is processed
+    blockwise and stays lazy with its row chunking preserved.
+
+    ``connectivity`` may be any 2-D node-index connectivity (numpy or dask),
+    but ``canonical_values`` should only be passed for
+    ``face_node_connectivity``, since the collapse treats rows as closed
+    rings. See ``_canonicalize_block`` for ``lookup`` and ``canonical_values``.
+    Returns an array of the same type and shape; the input is not modified.
+    """
+    if not hasattr(connectivity, "map_blocks"):
+        return _canonicalize_block(np.asarray(connectivity), lookup, canonical_values)
+
+    import dask
+
+    # A row must not be split across blocks for the corner collapse.
+    if connectivity.ndim == 2 and connectivity.numblocks[1] > 1:
+        connectivity = connectivity.rechunk({1: -1})
+    # Delayed so each array is stored once in the graph, not once per block.
+    return connectivity.map_blocks(
+        _canonicalize_block,
+        dask.delayed(lookup),
+        None if canonical_values is None else dask.delayed(canonical_values),
+        meta=np.array((), dtype=connectivity.dtype),
+    )
+
+
+# node-index-valued connectivity: safe to remap element-wise in place
+_NODE_INDEX_CONNECTIVITY_TO_REMAP = ("face_node_connectivity", "node_node_connectivity")
+
+# connectivity derived from (and referencing) node indices, but whose rows must stay
+# unique (e.g. edge_node_connectivity) -- dropped rather than remapped, so the
+# existing lazy `@property` getters rebuild them cleanly from the corrected
+# face_node_connectivity instead of leaving phantom duplicate rows behind.
+_DERIVED_CONNECTIVITY_TO_INVALIDATE = (
+    "edge_node_connectivity",
+    "face_edge_connectivity",
+    "edge_face_connectivity",
+    "face_face_connectivity",
+    "node_edge_connectivity",
+    "node_face_connectivity",
+)
+
+# Formats whose node list is generated internally as an already-unique set.
+# File formats are not listed: even when their usual layout stores shared
+# vertices once, malformed or nonstandard files can still contain coincidences.
+_SPECS_WITHOUT_COINCIDENT_NODES = frozenset({"HEALPix"})
+
+
+def _spec_guarantees_unique_nodes(source_grid_spec):
+    """Whether ``source_grid_spec`` names a format that cannot have coincident
+    nodes, so the search may be skipped outright.
+
+    Unknown or absent specs answer False: the search is the safe default, and a
+    format is only listed here once its node layout has been shown to make
+    duplicates impossible.
+    """
+    return source_grid_spec in _SPECS_WITHOUT_COINCIDENT_NODES
+
+
+def _merge_coincident_grid_ds_nodes(
+    grid_ds, tolerance=ERROR_TOLERANCE, return_duplicate_map=False
+):
+    """Canonicalize coincident (within ``tolerance``) node indices in a raw grid
+    dataset's connectivity, before it is wrapped in a ``Grid``.
+
+    Per issue #865, node coordinate/data arrays are left untouched -- only
+    connectivity references to coincident nodes are remapped to a single canonical
+    (lowest-indexed) node. Note this differs from TempestRemap and MOAB, which
+    delete the redundant nodes and renumber; keeping them preserves round-trip
+    fidelity and leaves node-centered data index-aligned, at the cost of leaving
+    unreferenced coordinates behind (see ``_live_node_indices``).
+    """
+    from uxarray.grid.validation import _coincident_node_canonical_indices
+
+    if "face_node_connectivity" not in grid_ds:
+        return (grid_ds, {}) if return_duplicate_map else grid_ds
+
+    # Only the 1-D node coordinates are loaded for the spatial search. Dask-backed
+    # connectivity is remapped blockwise below, so the corner table stays lazy.
+    if "node_lon" in grid_ds and "node_lat" in grid_ds:
+        # One graph execution for both coordinates, not one each.
+        coords = grid_ds[["node_lon", "node_lat"]].compute()
+        lon_rad = np.deg2rad(np.asarray(coords["node_lon"].values, dtype=np.float64))
+        lat_rad = np.deg2rad(np.asarray(coords["node_lat"].values, dtype=np.float64))
+        # On the dask path these are the only degree copies; drop them first.
+        del coords
+        n_node = len(lon_rad)
+        finite = np.isfinite(lon_rad)
+        finite &= np.isfinite(lat_rad)
+        if finite.all():
+            finite = None
+        else:
+            referenced = grid_ds["face_node_connectivity"].values
+            referenced = referenced[referenced != INT_FILL_VALUE]
+            if np.any(~finite[referenced]):
+                raise ValueError(
+                    "Referenced node XYZ coordinates must contain only finite values."
+                )
+            del referenced
+        # Unused non-finite node coordinates are retained for data alignment, but
+        # stay out of the spatial search and map to themselves.
+        canonical = _coincident_node_canonical_indices(
+            lonlat_rad=(lon_rad, lat_rad), tolerance=tolerance, finite=finite
+        )
+        del lon_rad, lat_rad, finite
+    elif {"node_x", "node_y", "node_z"} <= set(grid_ds.variables):
+        points_xyz = np.column_stack(
+            (
+                grid_ds["node_x"].values,
+                grid_ds["node_y"].values,
+                grid_ds["node_z"].values,
+            )
+        ).astype(np.float64, copy=False)
+        if not np.isfinite(points_xyz).all():
+            raise ValueError("Node XYZ coordinates must contain only finite values.")
+        norms = np.hypot(np.hypot(points_xyz[:, 0], points_xyz[:, 1]), points_xyz[:, 2])
+        if np.any(norms == 0.0):
+            # Cartesian face-vertex inputs may use the origin in a planar
+            # geometry, where spherical coincidence matching is not defined.
+            return (grid_ds, {}) if return_duplicate_map else grid_ds
+        points_xyz /= norms[:, np.newaxis]
+        del norms
+        n_node = points_xyz.shape[0]
+        canonical = _coincident_node_canonical_indices(points_xyz, tolerance)
+        del points_xyz
+    else:
+        # Defensive: Grid construction validates minimum UGRID (node_lon,
+        # node_lat, face_node_connectivity) before reaching here, so this is
+        # unreachable on that path. Return unchanged rather than raising, so
+        # foreign datasets without coordinates round-trip untouched, but warn
+        # so a caller never mistakes "not merged" for "no duplicates".
+        warnings.warn(
+            "Coincident nodes were not merged: the dataset has neither "
+            "node_x/node_y/node_z nor node_lon/node_lat, so node locations are "
+            "unknown. Connectivity is returned unchanged and may still "
+            "reference coincident nodes.",
+            RuntimeWarning,
+        )
+        return (grid_ds, {}) if return_duplicate_map else grid_ds
+
+    moved = canonical != np.arange(n_node, dtype=INT_DTYPE)
+    duplicate_node_map = {
+        INT_DTYPE(index): INT_DTYPE(canonical[index]) for index in np.flatnonzero(moved)
+    }
+    if not duplicate_node_map:
+        # No coincident nodes: return ``grid_ds`` untouched. Everything below --
+        # the ``_NODE_INDEX_CONNECTIVITY_TO_REMAP`` remap, the face-ring collapse
+        # and the ``_DERIVED_CONNECTIVITY_TO_INVALIDATE`` drop -- only runs when
+        # duplicates were actually found.
+        return (grid_ds, {}) if return_duplicate_map else grid_ds
+
+    grid_ds = grid_ds.copy(deep=False)
+
+    lookup = canonical
+    absorbed = np.zeros(n_node, dtype=bool)
+    absorbed[canonical[moved]] = True
+    canonical_values = np.flatnonzero(absorbed)
+
+    for name in _NODE_INDEX_CONNECTIVITY_TO_REMAP:
+        if name not in grid_ds:
+            continue
+        # Why only face_node_connectivity is collapsed. The remap can make two
+        # entries of a row identical wherever a row referenced both a duplicate
+        # and its canonical node. The three groups of node-index connectivity
+        # differ in what that means:
+        #
+        # 1. face_node_connectivity is a closed ring, so a repeat changes the
+        #    geometry: a quad (A, P, P, B) at a merged pole is really the
+        #    triangle (A, P, B) and must be stored as such, or area, bounds and
+        #    edge construction all see a zero-length side. Hence the collapse.
+        # 2. node_node_connectivity is an unordered neighbor list padded with
+        #    fill, not a ring. A repeat there is a redundant listing that names
+        #    the same neighbor twice; it does not change what the row means, and
+        #    cyclic collapsing would be the wrong operation for it (dedup would
+        #    be). UXarray cannot construct this variable, so it only exists when
+        #    read from a file, and nothing downstream consumes it.
+        # 3. Everything in _DERIVED_CONNECTIVITY_TO_INVALIDATE (edge_node,
+        #    face_edge, edge_face, face_face, node_edge, node_face) is dropped a
+        #    few lines below and rebuilt lazily from the corrected rings, so a
+        #    repeat introduced by the remap never survives.
+        collapse = canonical_values if name == "face_node_connectivity" else None
+        grid_ds[name] = grid_ds[name].copy(
+            data=_canonicalize_connectivity(grid_ds[name].data, lookup, collapse)
+        )
+
+    for name in _DERIVED_CONNECTIVITY_TO_INVALIDATE:
+        if name in grid_ds:
+            grid_ds = grid_ds.drop_vars(name)
+
+    if "n_edge" in grid_ds.dims:
+        grid_ds = grid_ds.drop_dims("n_edge")
+
+    if "n_nodes_per_face" in grid_ds:
+        grid_ds = grid_ds.drop_vars("n_nodes_per_face")
+
+    if return_duplicate_map:
+        return grid_ds, duplicate_node_map
+    return grid_ds
+
+
 def _populate_node_face_connectivity(grid):
     """Constructs the UGRID connectivity variable (``node_face_connectivity``)
     and stores it within the internal (``Grid._ds``) and through the attribute
     (``Grid.node_face_connectivity``)."""
 
-    node_faces, n_max_faces_per_node = _build_node_face_connectivity(
+    node_faces, _n_max_faces_per_node = _build_node_face_connectivity(
         grid.face_node_connectivity.values, grid.n_node
     )
 
@@ -541,15 +850,14 @@ def _build_node_face_connectivity(face_nodes, n_node):
     """
 
     node_face_conn = {node_i: [] for node_i in range(n_node)}
-    for face_i, face_nodes in enumerate(face_nodes):
-        for node_i in face_nodes:
+    for face_i, nodes in enumerate(face_nodes):
+        for node_i in nodes:
             if node_i != INT_FILL_VALUE:
                 node_face_conn[node_i].append(face_i)
 
     n_max_node_faces = -1
     for face_indicies in node_face_conn.values():
-        if len(face_indicies) > n_max_node_faces:
-            n_max_node_faces = len(face_indicies)
+        n_max_node_faces = max(n_max_node_faces, len(face_indicies))
 
     node_face_connectivity = np.full(
         (n_node, n_max_node_faces), INT_FILL_VALUE, dtype=INT_DTYPE
@@ -691,8 +999,7 @@ def _build_node_edge_connectivity(edge_nodes, n_node):
     # find the maximum
     max_edges = 0
     for i in range(n_node):
-        if counts[i] > max_edges:
-            max_edges = counts[i]
+        max_edges = max(max_edges, counts[i])
 
     # allocate output, pad with fill
     node_edge = np.full((n_node, max_edges), INT_FILL_VALUE, dtype=INT_DTYPE)

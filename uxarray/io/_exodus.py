@@ -30,8 +30,7 @@ def _read_exodus(ext_ds):
     max_face_nodes = 0
     for dim in ext_ds.dims:
         if "num_nod_per_el" in dim:
-            if ext_ds.sizes[dim] > max_face_nodes:
-                max_face_nodes = ext_ds.sizes[dim]
+            max_face_nodes = max(max_face_nodes, ext_ds.sizes[dim])
 
     for key, value in ext_ds.variables.items():
         if key == "qa_records":
@@ -200,8 +199,8 @@ def _encode_exodus(ds, outfile=None):
     conn_nofill = []
 
     for row in ds["face_node_connectivity"].values:
-        # Find the index of the first fill value (-1)
-        fill_val_idx = np.where(row == -1)[0]
+        # Find the index of the first fill value.
+        fill_val_idx = np.where(row == INT_FILL_VALUE)[0]
 
         if fill_val_idx.size > 0:
             num_nodes = fill_val_idx[0]
