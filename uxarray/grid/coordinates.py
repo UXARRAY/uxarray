@@ -711,11 +711,15 @@ def _is_projected_grid(uxgrid) -> bool:
     Falls back to ``False`` (geographic) when no signal is found, preserving
     backward compatibility with all existing geographic UGRID files.
     """
-    if "node_lon" not in uxgrid._ds:
+    return _is_projected_ds(uxgrid._ds)
+
+
+def _is_projected_ds(ds) -> bool:
+    """``_is_projected_grid`` for a raw grid dataset, before it is wrapped."""
+    if "node_lon" not in ds:
         return False
 
-    da = uxgrid._ds["node_lon"]
-    attrs = da.attrs
+    attrs = ds["node_lon"].attrs
 
     # 1. standard_name
     stdname = attrs.get("standard_name", "") or ""
@@ -735,8 +739,8 @@ def _is_projected_grid(uxgrid) -> bool:
 
     # 3. grid_mapping variable
     gm_name = attrs.get("grid_mapping", "") or ""
-    if gm_name and gm_name in uxgrid._ds:
-        gm_attrs = uxgrid._ds[gm_name].attrs
+    if gm_name and gm_name in ds:
+        gm_attrs = ds[gm_name].attrs
         gm_name_val = gm_attrs.get("grid_mapping_name", "latitude_longitude")
         if gm_name_val != "latitude_longitude":
             return True

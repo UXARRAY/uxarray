@@ -42,8 +42,9 @@ def test_geographic_coordinates_selected_by_standard_name(tmp_path, chunks):
 @pytest.mark.parametrize("metadata", ["standard_name", "m", "feet", "km", "mapping"])
 def test_projected_nodes_load_with_warning(tmp_path, metadata):
     ds = _mesh()
-    ds.x.values[:] = [500000, 500100, 500000]
-    ds.y.values[:] = [4000000, 4000000, 4000100]
+    # 360 m apart, so reading meters as degrees would merge the nodes.
+    ds.x.values[:] = [500000, 500360, 500000]
+    ds.y.values[:] = [4000000, 4000000, 4000360]
     if metadata == "standard_name":
         ds.x.attrs[metadata] = "projection_x_coordinate"
         ds.y.attrs[metadata] = "projection_y_coordinate"
@@ -59,6 +60,7 @@ def test_projected_nodes_load_with_warning(tmp_path, metadata):
             grid = ux.open_grid(source)
             grid.node_lon  # noqa: B018
         np.testing.assert_array_equal(grid.node_lon.values, ds.x.values)
+        np.testing.assert_array_equal(grid.face_node_connectivity.values, [[0, 1, 2]])
 
 
 def test_projected_coordinates_retained_with_geographic_nodes():
