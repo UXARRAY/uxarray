@@ -197,9 +197,11 @@ class Grid:
         # Internally generated formats known to have unique vertices skip the
         # search. File-backed formats are checked regardless of their usual layout.
         duplicate_node_map = None
-        # The search reads node_lon/node_lat as degrees, so projected
-        # coordinates would merge nodes that are not coincident.
-        if merge_coincident_nodes and not _is_projected_ds(grid_ds):
+        # The search reads node_lon/node_lat as degrees, so on projected
+        # coordinates it would report nodes that are not coincident.
+        if _is_projected_ds(grid_ds):
+            duplicate_node_map = {}
+        elif merge_coincident_nodes:
             if _spec_guarantees_unique_nodes(source_grid_spec):
                 duplicate_node_map = {}
             else:

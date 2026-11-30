@@ -61,6 +61,7 @@ def test_projected_nodes_load_with_warning(tmp_path, metadata):
             grid.node_lon  # noqa: B018
         np.testing.assert_array_equal(grid.node_lon.values, ds.x.values)
         np.testing.assert_array_equal(grid.face_node_connectivity.values, [[0, 1, 2]])
+        grid.get_dual()  # raised "Duplicate nodes found" when meters were read as degrees
 
 
 def test_projected_coordinates_retained_with_geographic_nodes():
