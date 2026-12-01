@@ -545,3 +545,28 @@ def test_scrip_load_is_deterministic():
                     gridB = ux.tutorial.open_grid(example, **kw)
                     gridC = ux.tutorial.open_grid(example, **kw)
                     assert gridA == gridB == gridC
+
+
+def test_scrip_parses_grid_area(gridpath):
+    """``grid_area`` in radians^2 is used as ``face_areas`` instead of being recomputed."""
+    grid_file = gridpath("scrip", "ne30pg2", "grid.nc")
+    with xr.open_dataset(grid_file) as ds:
+        grid_area = ds["grid_area"].values
+
+    grid = ux.open_grid(grid_file)
+    assert "face_areas" in grid._ds
+    nt.assert_array_equal(grid.face_areas.values, grid_area)
+    nt.assert_allclose(grid.face_areas.values, grid.compute_face_areas(), rtol=1e-10)
+
+
+def test_scrip_grid_area_without_unit_sphere_units_is_ignored(gridpath):
+    """``grid_area`` without square-radian units is not trusted as face areas."""
+    # scrip_radians_grid.nc has a placeholder grid_area of 1.0 and no units
+    grid = ux.open_grid(gridpath("scrip", "scrip_radians", "scrip_radians_grid.nc"))
+    assert "face_areas" not in grid._ds
+    nt.assert_allclose(grid.face_areas.values, grid.compute_face_areas())
+
+    with xr.open_dataset(gridpath("scrip", "ne30pg2", "grid.nc")) as ds:
+        ds["grid_area"].attrs["units"] = "m^2"
+        grid = ux.open_grid(ds)
+    assert "face_areas" not in grid._ds

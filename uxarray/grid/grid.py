@@ -1656,6 +1656,8 @@ class Grid:
 
         Notes
         -----
+        If the source grid file provides unit-sphere face areas (MPAS ``areaCell``,
+        SCRIP ``grid_area`` or ESMF ``elementArea`` in radians^2), those are returned.
         For HEALPix grids, this property returns theoretical equal areas to preserve
         the equal-area property. For other grid types, areas are computed geometrically,
         and results are equivalent to calling :py:meth:`~uxarray.Grid.compute_face_areas()`

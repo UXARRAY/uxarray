@@ -6,6 +6,7 @@ import xarray as xr
 from uxarray.constants import INT_DTYPE, INT_FILL_VALUE
 from uxarray.conventions import ugrid
 from uxarray.errors import GridInvalidError
+from uxarray.grid.area import _parse_unit_sphere_face_areas
 
 
 def _esmf_to_ugrid_dims(in_ds):
@@ -147,6 +148,11 @@ def _read_esmf(in_ds):
         dims=ugrid.FACE_NODE_CONNECTIVITY_DIMS,
         attrs=ugrid.FACE_NODE_CONNECTIVITY_ATTRS,
     )
+
+    if "elementArea" in in_ds:
+        face_areas = _parse_unit_sphere_face_areas(in_ds["elementArea"])
+        if face_areas is not None:
+            out_ds["face_areas"] = face_areas
 
     return out_ds, source_dims_dict
 
