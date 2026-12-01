@@ -9,10 +9,6 @@ from uxarray.grid.arcs import (
     point_within_gca,
 )
 from uxarray.grid.geometry import pole_point_inside_polygon
-from uxarray.grid.utils import (
-    _get_cartesian_face_edge_nodes,
-    _get_spherical_face_edge_nodes,
-)
 from uxarray.utils.numba_math import (
     _numba_abs3,
     _numba_sub3,
@@ -160,14 +156,7 @@ def _construct_face_bounds_array(
 
     # Iterate over each face in parallel
     for face_idx in prange(n_face):
-        # 1) Create the Cartesian Face Edge Nodes for the current face
-        cur_face_edge_nodes_cartesian = _get_cartesian_face_edge_nodes(
-            face_idx, face_node_connectivity, n_nodes_per_face, node_x, node_y, node_z
-        )
-        # 2) Create the Spherical Face Edge Nodes for the current face
-        cur_face_edge_nodes_spherical = _get_spherical_face_edge_nodes(
-            face_idx, face_node_connectivity, n_nodes_per_face, node_lon, node_lat
-        )
+        nodes_idx = face_node_connectivity[face_idx][: n_nodes_per_face[face_idx]]
 
         # TODO: This isn't currently used for the user API, consider updating in the future
         if is_face_GCA_list is not None:
@@ -177,8 +166,12 @@ def _construct_face_bounds_array(
 
         # 3) Populate the bounds for the current face
         (lat_min, lat_max), (lon_min, lon_max) = _construct_face_bounds(
-            cur_face_edge_nodes_cartesian,
-            cur_face_edge_nodes_spherical,
+            nodes_idx,
+            node_x,
+            node_y,
+            node_z,
+            node_lon,
+            node_lat,
             is_latlonface=is_latlonface,
             is_GCA_list=is_GCA_list,
         )
@@ -192,12 +185,49 @@ def _construct_face_bounds_array(
 
 @njit(cache=True)
 def _construct_face_bounds(
-    face_edges_xyz,
-    face_edges_lonlat,
+    nodes_idx,
+    node_x,
+    node_y,
+    node_z,
+    node_lon,
+    node_lat,
     is_latlonface=False,
     is_GCA_list=None,
 ):
-    """Compute the bounds of a single face, returning ((lat_min, lat_max), (lon_min, lon_max))"""
+    """Compute the bounds of a single face, returning ((lat_min, lat_max), (lon_min, lon_max)).
+
+    nodes_idx : np.ndarray, shape (n_nodes_in_this_face,)
+        Node indices (within node_x, ...) for precisely all nodes in this face.
+        Likely from `face_node_connectivity[fidx][:n_nodes_per_face[fidx]]`.
+    node_x, node_y, node_z : np.ndarray, shape (n_nodes_total,)
+        Cartesian coordinates of all nodes.
+        (This method only uses the values at indices indicated by nodes_idx.)
+    node_lon, node_lat : np.ndarray, shape (n_nodes_total,)
+        Spherical coordinates of all nodes in radians.
+        (This method only uses the values at indices indicated by nodes_idx.)
+    """
+    n_nodes = len(nodes_idx)  # number of nodes in this face
+    max_i_node = n_nodes - 1
+
+    # temporary scaffolding: construct the old face_edges_xyz and face_edges_lonlat arrays.
+    # TODO: refactor pole_point_inside_polygon to accept nodes_idx instead of face_edges.
+    face_edges_xyz = np.empty((n_nodes, 2, 3), dtype=np.float64)
+    face_edges_lonlat = np.empty((n_nodes, 2, 2), dtype=np.float64)
+    for i in range(n_nodes):
+        # edge is formed by nodes at (i1, i2)
+        i1 = nodes_idx[i]
+        i2 = nodes_idx[i + 1] if i < max_i_node else nodes_idx[0]
+        face_edges_xyz[i, 0, 0] = node_x[i1]
+        face_edges_xyz[i, 0, 1] = node_y[i1]
+        face_edges_xyz[i, 0, 2] = node_z[i1]
+        face_edges_xyz[i, 1, 0] = node_x[i2]
+        face_edges_xyz[i, 1, 1] = node_y[i2]
+        face_edges_xyz[i, 1, 2] = node_z[i2]
+        face_edges_lonlat[i, 0, 0] = node_lon[i1]
+        face_edges_lonlat[i, 0, 1] = node_lat[i1]
+        face_edges_lonlat[i, 1, 0] = node_lon[i2]
+        face_edges_lonlat[i, 1, 1] = node_lat[i2]
+
     # Check if face_edges contains pole points
     has_north_pole = pole_point_inside_polygon(1, face_edges_xyz, face_edges_lonlat)
     has_south_pole = pole_point_inside_polygon(-1, face_edges_xyz, face_edges_lonlat)
@@ -216,23 +246,14 @@ def _construct_face_bounds(
             pole_point_xyz = (0.0, 0.0, -1.0)
             new_pt_latlon = (-np.pi / 2, np.nan)
 
-        for i in range(face_edges_xyz.shape[0]):
-            edge_xyz = face_edges_xyz[i]
-            edge_lonlat = face_edges_lonlat[i]
-
-            # Skip processing if the edge is marked as a dummy with a fill value
-            if np.any(edge_xyz == INT_FILL_VALUE):
-                continue
-
-            # Extract cartesian coordinates of the edge's endpoints
-            n1_cart = edge_xyz[0]
-            n2_cart = edge_xyz[1]
-            n1_lonlat = edge_lonlat[0]
-            n2_lonlat = edge_lonlat[1]
-
-            # Extract latitudes and longitudes of the nodes
-            node1_lon_rad = n1_lonlat[0]
-            node1_lat_rad = n1_lonlat[1]
+        for i in range(n_nodes):
+            # edge is formed by nodes at (i1, i2)
+            i1 = nodes_idx[i]
+            i2 = nodes_idx[i + 1] if i < max_i_node else nodes_idx[0]
+            n1_cart = (node_x[i1], node_y[i1], node_z[i1])
+            n2_cart = (node_x[i2], node_y[i2], node_z[i2])
+            n1_lon = node_lon[i1]
+            n1_lat = node_lat[i1]
 
             # Determine if the edge's extreme latitudes need to be considered
             if is_GCA_list is not None:
@@ -251,10 +272,14 @@ def _construct_face_bounds(
                 llb = insert_pt_in_latlonbox(llb, new_pt_latlon)
 
             # Insert the current node's lat/lon into the latlonbox
-            llb = insert_pt_in_latlonbox(llb, (node1_lat_rad, node1_lon_rad))
+            llb = insert_pt_in_latlonbox(llb, (n1_lat, n1_lon))
 
             # Determine extreme latitudes for GCA edges
             if is_GCA:
+                n2_lon = node_lon[i2]
+                n2_lat = node_lat[i2]
+                n1_lonlat = (n1_lon, n1_lat)
+                n2_lonlat = (n2_lon, n2_lat)
                 lat_max = extreme_gca_latitude(
                     (n1_cart, n2_cart), (n1_lonlat, n2_lonlat), "max"
                 )
@@ -262,16 +287,16 @@ def _construct_face_bounds(
                     (n1_cart, n2_cart), (n1_lonlat, n2_lonlat), "min"
                 )
             else:
-                lat_max = node1_lat_rad
-                lat_min = node1_lat_rad
+                lat_max = n1_lat
+                lat_min = n1_lat
 
             # Insert latitudinal extremes based on pole presence
             if has_north_pole:
-                llb = insert_pt_in_latlonbox(llb, (lat_min, node1_lon_rad))
+                llb = insert_pt_in_latlonbox(llb, (lat_min, n1_lon))
                 # Upper latitude bound = pi/2 (North Pole)
                 llb = ((llb[0][0], np.pi / 2), (llb[1][0], llb[1][1]))
             else:
-                llb = insert_pt_in_latlonbox(llb, (lat_max, node1_lon_rad))
+                llb = insert_pt_in_latlonbox(llb, (lat_max, n1_lon))
                 # Lower latitude bound = -pi/2 (South Pole)
                 llb = ((-np.pi / 2, llb[0][1]), (llb[1][0], llb[1][1]))
 
@@ -281,25 +306,14 @@ def _construct_face_bounds(
 
     else:
         # Normal Face
-        for i in range(face_edges_xyz.shape[0]):
-            edge_xyz = face_edges_xyz[i]
-            edge_lonlat = face_edges_lonlat[i]
-
-            # Skip processing if the edge is marked as a dummy with a fill value
-            if np.any(edge_xyz == INT_FILL_VALUE):
-                continue
-
-            # Extract cartesian coordinates of the edge's endpoints
-            n1_cart = edge_xyz[0]
-            n2_cart = edge_xyz[1]
-            n1_lonlat = edge_lonlat[0]
-            n2_lonlat = edge_lonlat[1]
-
-            # Extract latitudes and longitudes of the nodes
-            node1_lon_rad = n1_lonlat[0]
-            node1_lat_rad = n1_lonlat[1]
-            # node2_lon_rad = n2_lonlat[0]
-            node2_lat_rad = n2_lonlat[1]
+        for i in range(n_nodes):
+            # edge is formed by nodes at (i1, i2)
+            i1 = nodes_idx[i]
+            i2 = nodes_idx[i + 1] if i < max_i_node else nodes_idx[0]
+            n1_cart = (node_x[i1], node_y[i1], node_z[i1])
+            n2_cart = (node_x[i2], node_y[i2], node_z[i2])
+            n1_lon = node_lon[i1]
+            n1_lat = node_lat[i1]
 
             # Determine if the edge's extreme latitudes need to be considered
             if is_GCA_list is not None:
@@ -308,11 +322,15 @@ def _construct_face_bounds(
                 is_GCA = not is_latlonface or n1_cart[2] != n2_cart[2]
 
             # The node itself is always inside the box.
-            llb = insert_pt_in_latlonbox(llb, (node1_lat_rad, node1_lon_rad))
+            llb = insert_pt_in_latlonbox(llb, (n1_lat, n1_lon))
 
             # A great circle arc can reach a latitude beyond both of its
             # endpoints; that interior extreme widens the box.
             if is_GCA:
+                n2_lon = node_lon[i2]
+                n2_lat = node_lat[i2]
+                n1_lonlat = (n1_lon, n1_lat)
+                n2_lonlat = (n2_lon, n2_lat)
                 lat_max = extreme_gca_latitude(
                     (n1_cart, n2_cart), (n1_lonlat, n2_lonlat), "max"
                 )
@@ -320,15 +338,15 @@ def _construct_face_bounds(
                     (n1_cart, n2_cart), (n1_lonlat, n2_lonlat), "min"
                 )
                 if (
-                    abs(node1_lat_rad - lat_max) > ERROR_TOLERANCE
-                    and abs(node2_lat_rad - lat_max) > ERROR_TOLERANCE
+                    abs(n1_lat - lat_max) > ERROR_TOLERANCE
+                    and abs(n2_lat - lat_max) > ERROR_TOLERANCE
                 ):
-                    llb = insert_pt_in_latlonbox(llb, (lat_max, node1_lon_rad))
+                    llb = insert_pt_in_latlonbox(llb, (lat_max, n1_lon))
                 if (
-                    abs(node1_lat_rad - lat_min) > ERROR_TOLERANCE
-                    and abs(node2_lat_rad - lat_min) > ERROR_TOLERANCE
+                    abs(n1_lat - lat_min) > ERROR_TOLERANCE
+                    and abs(n2_lat - lat_min) > ERROR_TOLERANCE
                 ):
-                    llb = insert_pt_in_latlonbox(llb, (lat_min, node1_lon_rad))
+                    llb = insert_pt_in_latlonbox(llb, (lat_min, n1_lon))
 
     return llb
 
