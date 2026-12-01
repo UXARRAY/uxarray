@@ -916,9 +916,6 @@ def _check_pole_ref_edge_intersection(
     n_nodes = len(nodes_idx)  # number of nodes in this face
     max_i_node = n_nodes - 1
 
-    # Assuming at most 2 intersections per edge
-    max_intersections = n_nodes * 2
-    intersection_points = np.empty((max_intersections, 3), dtype=np.float64)
     intersection_count = 0
 
     for i in range(n_nodes):
@@ -941,6 +938,11 @@ def _check_pole_ref_edge_intersection(
                 return (
                     1  # the pole intersects with this edge! Exit early, for efficiency.
                 )
+            if intersection_count == 0:
+                # allocate array to store intersection points (allocate inside
+                # the loop for efficiency; many faces will have zero intersections.)
+                max_intersections = n_nodes * 2
+                intersection_points = np.empty((max_intersections, 3), dtype=np.float64)
             intersection_points[intersection_count] = pointA
             intersection_count += 1
 
