@@ -465,6 +465,15 @@ def open_dataset(
     uxds : uxarray.UxDataset
         Dataset with linked `uxgrid` property of type `Grid`.
 
+    Raises
+    ------
+    ValueError
+        If ``filename_or_obj`` is omitted and ``grid_filename_or_obj`` is a directory.
+    TypeError
+        If ``filename_or_obj`` is omitted and ``grid_filename_or_obj`` is not a path or ``xarray.Dataset``.
+    uxarray.errors.GridInvalidError
+        If no supported grid format can be detected in the grid input.
+
     Notes
     -----
     The grid need not be a complete or fully UGRID-compliant mesh, nor represent
@@ -489,6 +498,13 @@ def open_dataset(
     2. Open a dataset stored in a single combined grid-and-data file
 
     >>> ux_ds = ux.open_dataset(combined_path)
+    >>> "bottomDepth" in ux_ds
+    True
+
+    Or from an already-open combined ``xarray.Dataset``
+
+    >>> import xarray as xr
+    >>> ux_ds = ux.open_dataset(xr.open_dataset(combined_path))
     >>> "bottomDepth" in ux_ds
     True
 
