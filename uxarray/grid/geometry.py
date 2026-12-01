@@ -786,6 +786,10 @@ def _pole_point_inside_polygon_cartesian(pole, face_edges_xyz):
     """
     if isinstance(pole, str):
         pole = POLE_NAME_TO_INT[pole]
+    # drop zero-length edges (e.g. padding rows, which may be fill values or
+    # fill values converted from lonlat to some arbitrary point)
+    keep = ~np.all(face_edges_xyz[:, 0] == face_edges_xyz[:, 1], axis=1)
+    face_edges_xyz = face_edges_xyz[keep]
     # construct nodes_idx, node_x, node_y, node_z arrays from face_edges_xyz.
     # (Just need the start node for each edge.)
     nodes_idx = np.arange(face_edges_xyz.shape[0], dtype=INT_DTYPE)
