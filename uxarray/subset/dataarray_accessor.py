@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from uxarray.errors import DataCenteringError
@@ -21,8 +23,8 @@ class DataArraySubsetAccessor:
         methods_heading += "  * bounding_box(lon_bounds, lat_bounds)\n"
         methods_heading += "  * constant_latitude(lat, lon_range)\n"
         methods_heading += "  * constant_longitude(lon, lat_range)\n"
-        methods_heading += "  * constant_latitude_interval(lats)\n"
-        methods_heading += "  * constant_longitude_interval(lons)\n"
+        methods_heading += "  * latitude_interval(lats)\n"
+        methods_heading += "  * longitude_interval(lons)\n"
 
         return prefix + methods_heading
 
@@ -235,7 +237,7 @@ class DataArraySubsetAccessor:
 
         return da
 
-    def constant_latitude_interval(
+    def latitude_interval(
         self,
         lats: tuple[float, float],
         inverse_indices: list[str] | set[str] | bool = False,
@@ -268,13 +270,13 @@ class DataArraySubsetAccessor:
         Examples
         --------
         >>> # Extract data between 30°S and 30°N latitude
-        >>> cross_section = uxda.subset.constant_latitude_interval(lats=(-30.0, 30.0))
+        >>> cross_section = uxda.subset.latitude_interval(lats=(-30.0, 30.0))
         """
         faces = self.uxda.uxgrid.get_faces_between_latitudes(lats)
 
         return self.uxda.isel(n_face=faces, inverse_indices=inverse_indices)
 
-    def constant_longitude_interval(
+    def longitude_interval(
         self,
         lons: tuple[float, float],
         inverse_indices: list[str] | set[str] | bool = False,
@@ -306,8 +308,28 @@ class DataArraySubsetAccessor:
         Examples
         --------
         >>> # Extract data between 0° and 45° longitude
-        >>> cross_section = uxda.subset.constant_longitude_interval(lons=(0.0, 45.0))
+        >>> cross_section = uxda.subset.longitude_interval(lons=(0.0, 45.0))
         """
         faces = self.uxda.uxgrid.get_faces_between_longitudes(lons)
 
         return self.uxda.isel(n_face=faces, inverse_indices=inverse_indices)
+
+    def constant_latitude_interval(self, *args, **kwargs):
+        """Deprecated alias for :meth:`latitude_interval`."""
+        warnings.warn(
+            "`constant_latitude_interval` is deprecated and will be removed in a "
+            "future release. Use `latitude_interval` instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.latitude_interval(*args, **kwargs)
+
+    def constant_longitude_interval(self, *args, **kwargs):
+        """Deprecated alias for :meth:`longitude_interval`."""
+        warnings.warn(
+            "`constant_longitude_interval` is deprecated and will be removed in a "
+            "future release. Use `longitude_interval` instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.longitude_interval(*args, **kwargs)

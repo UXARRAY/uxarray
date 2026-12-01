@@ -169,7 +169,7 @@ def test_const_lat_interval_da(gridpath, datasetpath):
     uxds = ux.open_dataset(gridpath("ugrid", "quad-hexagon", "grid.nc"), datasetpath("ugrid", "quad-hexagon", "data.nc"))
     uxds.uxgrid.normalize_cartesian_coordinates()
 
-    res = uxds['t2m'].subset.constant_latitude_interval(lats=(-10, 10))
+    res = uxds['t2m'].subset.latitude_interval(lats=(-10, 10))
 
     assert len(res) == 4
 
@@ -177,11 +177,11 @@ def test_const_lat_interval_da(gridpath, datasetpath):
 def test_const_lat_interval_grid(gridpath):
     uxgrid = ux.open_grid(gridpath("ugrid", "quad-hexagon", "grid.nc"))
 
-    res = uxgrid.subset.constant_latitude_interval(lats=(-10, 10))
+    res = uxgrid.subset.latitude_interval(lats=(-10, 10))
 
     assert res.n_face == 4
 
-    res, indices = uxgrid.subset.constant_latitude_interval(lats=(-10, 10), return_face_indices=True)
+    res, indices = uxgrid.subset.latitude_interval(lats=(-10, 10), return_face_indices=True)
 
     assert len(indices) == 4
 
@@ -189,7 +189,7 @@ def test_const_lon_interva_da(gridpath, datasetpath):
     uxds = ux.open_dataset(gridpath("ugrid", "quad-hexagon", "grid.nc"), datasetpath("ugrid", "quad-hexagon", "data.nc"))
     uxds.uxgrid.normalize_cartesian_coordinates()
 
-    res = uxds['t2m'].subset.constant_longitude_interval(lons=(-10, 10))
+    res = uxds['t2m'].subset.longitude_interval(lons=(-10, 10))
 
     assert len(res) == 4
 
@@ -197,13 +197,36 @@ def test_const_lon_interva_da(gridpath, datasetpath):
 def test_const_lon_interval_grid(gridpath):
     uxgrid = ux.open_grid(gridpath("ugrid", "quad-hexagon", "grid.nc"))
 
-    res = uxgrid.subset.constant_longitude_interval(lons=(-10, 10))
+    res = uxgrid.subset.longitude_interval(lons=(-10, 10))
 
     assert res.n_face == 4
 
-    res, indices = uxgrid.subset.constant_longitude_interval(lons=(-10, 10), return_face_indices=True)
+    res, indices = uxgrid.subset.longitude_interval(lons=(-10, 10), return_face_indices=True)
 
     assert len(indices) == 4
+
+
+@pytest.mark.parametrize(
+    "old, new, bounds",
+    [
+        ("constant_latitude_interval", "latitude_interval", (-10, 10)),
+        ("constant_longitude_interval", "longitude_interval", (-10, 10)),
+    ],
+)
+def test_constant_interval_deprecated(gridpath, datasetpath, old, new, bounds):
+    uxds = ux.open_dataset(gridpath("ugrid", "quad-hexagon", "grid.nc"), datasetpath("ugrid", "quad-hexagon", "data.nc"))
+    uxgrid = uxds.uxgrid
+
+    with pytest.warns(DeprecationWarning, match=old):
+        old_grid, old_faces = getattr(uxgrid.subset, old)(bounds, return_face_indices=True)
+    new_grid, new_faces = getattr(uxgrid.subset, new)(bounds, return_face_indices=True)
+    nt.assert_array_equal(old_faces, new_faces)
+    assert old_grid == new_grid
+
+    with pytest.warns(DeprecationWarning, match=old):
+        old_da = getattr(uxds["t2m"].subset, old)(bounds)
+    new_da = getattr(uxds["t2m"].subset, new)(bounds)
+    xr.testing.assert_identical(old_da, new_da)
 
 
 class TestArcs:
