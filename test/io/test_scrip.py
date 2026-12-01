@@ -556,6 +556,8 @@ def test_scrip_parses_grid_area(gridpath):
     grid = ux.open_grid(grid_file)
     assert "face_areas" in grid._ds
     nt.assert_array_equal(grid.face_areas.values, grid_area)
+    jacobian = grid.face_jacobian
+    nt.assert_array_equal(jacobian, grid.compute_face_areas(return_jacobian=True)[1])
     nt.assert_allclose(grid.face_areas.values, grid.compute_face_areas(), rtol=1e-10)
 
 

@@ -1750,7 +1750,11 @@ class Grid:
     def face_jacobian(self):
         """Declare face_jacobian as a property."""
         if getattr(self, "_face_jacobian", None) is None:
-            _ = self.face_areas
+            if "face_areas" in self._ds:
+                # Areas read from the file (or HEALPix) carry no jacobian.
+                _, self._face_jacobian = self._compute_face_areas_and_jacobian()
+            else:
+                _ = self.face_areas
         return self._face_jacobian
 
     @property
