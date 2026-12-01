@@ -229,8 +229,8 @@ def _construct_face_bounds(
         face_edges_lonlat[i, 1, 1] = node_lat[i2]
 
     # Check if face_edges contains pole points
-    has_north_pole = pole_point_inside_polygon(1, face_edges_xyz, face_edges_lonlat)
-    has_south_pole = pole_point_inside_polygon(-1, face_edges_xyz, face_edges_lonlat)
+    has_north_pole = pole_point_inside_polygon(1, face_edges_xyz)
+    has_south_pole = pole_point_inside_polygon(-1, face_edges_xyz)
 
     # Initialize latlonbox result: ((lat_min, lat_max), (lon_min, lon_max))
     llb = ((np.nan, np.nan), (np.nan, np.nan))
