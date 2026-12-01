@@ -30,7 +30,8 @@ def _read_esmf(in_ds):
     (``face_lon``, ``face_lat``) respectively.
 
     Node connectivity stored in "elementConn" is converted to zero-index, with fill values standardized to
-    INT_FILL_VALUE and stored in ``face_node_connectivity``.
+    INT_FILL_VALUE and stored in ``face_node_connectivity``. A 1D "elementConn" (dimension "connectionCount"),
+    which stores the nodes of all elements contiguously, is padded to the 2D layout first.
 
     The Number of nodes per element ``numElementConn`` is stored in ``n_nodes_per_face``.
 
@@ -94,6 +95,8 @@ def _read_esmf(in_ds):
         start_index = 1
 
     element_conn = in_ds["elementConn"]
+    if element_conn.ndim == 1:
+        element_conn = _ragged_to_padded(element_conn, n_nodes_per_face)
     face_dim, node_dim = element_conn.dims
 
     # "numElementConn" gives the face size, so locate the padding positionally.
@@ -124,6 +127,28 @@ def _read_esmf(in_ds):
     )
 
     return out_ds, source_dims_dict
+
+
+def _ragged_to_padded(element_conn, n_nodes_per_face):
+    """Converts a 1D ``elementConn`` (dimension ``connectionCount``) into the
+    2D ``(elementCount, maxNodePElement)`` layout, leaving the padding to be
+    masked using ``numElementConn``."""
+    counts = n_nodes_per_face.values
+    if counts.sum() != element_conn.size:
+        raise GridInvalidError(
+            f"1D 'elementConn' has {element_conn.size} entries, but 'numElementConn' "
+            f"sums to {counts.sum()}."
+        )
+
+    n_max_face_nodes = counts.max() if counts.size else 0
+    padded = np.zeros((counts.size, n_max_face_nodes), dtype=element_conn.dtype)
+    padded[np.arange(n_max_face_nodes) < counts[:, np.newaxis]] = element_conn.values
+
+    return xr.DataArray(
+        padded,
+        dims=("elementCount", "maxNodePElement"),
+        attrs=element_conn.attrs,
+    )
 
 
 def _encode_esmf(ds: xr.Dataset) -> xr.Dataset:

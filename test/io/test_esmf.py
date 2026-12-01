@@ -97,6 +97,36 @@ def test_read_esmf_padding_independent_of_cf_decoding(
     np.testing.assert_array_equal(uxgrid.n_nodes_per_face.values, num_element_conn)
     assert uxgrid.n_node == 5
 
+def test_read_esmf_1d_element_conn(gridpath, tmp_path):
+    """A 1D `elementConn` sized by `connectionCount` reads the same as the 2D form."""
+    path_2d = gridpath("esmf", "ne30", "ne30pg3.grid.nc")
+    with xr.open_dataset(path_2d) as ds_2d:
+        grid_2d = ux.open_grid(ds_2d)
+
+        # mix in a triangle so the ragged layout is exercised
+        conn = ds_2d["elementConn"].values.copy()
+        counts = ds_2d["numElementConn"].values.copy()
+        conn[0, 3] = -1
+        counts[0] = 3
+        mask = np.arange(conn.shape[1]) < counts[:, np.newaxis]
+
+        ds_1d = ds_2d.drop_vars(["elementConn", "numElementConn"])
+        ds_1d["numElementConn"] = xr.DataArray(counts, dims="elementCount")
+        ds_1d["elementConn"] = xr.DataArray(
+            conn[mask], dims="connectionCount", attrs={"start_index": 1}
+        )
+
+    path_1d = tmp_path / "esmf_1d.nc"
+    ds_1d.to_netcdf(path_1d)
+    grid_1d = ux.open_grid(path_1d)
+
+    expected = grid_2d.face_node_connectivity.values.copy()
+    expected[0, 3] = INT_FILL_VALUE
+    assert "maxNodePElement" not in ds_1d.dims
+    np.testing.assert_array_equal(grid_1d.face_node_connectivity.values, expected)
+    np.testing.assert_array_equal(grid_1d.n_nodes_per_face.values, counts)
+    np.testing.assert_array_equal(grid_1d.node_lon.values, grid_2d.node_lon.values)
+
 def test_esmf_round_trip_consistency(gridpath):
     """Test round-trip serialization of grid objects through ESMF xarray format.
 
