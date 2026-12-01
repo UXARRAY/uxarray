@@ -209,23 +209,9 @@ def _construct_face_bounds(
     n_nodes = len(nodes_idx)  # number of nodes in this face
     max_i_node = n_nodes - 1
 
-    # temporary scaffolding: construct the old face_edges_xyz array.
-    # TODO: refactor pole_point_inside_polygon to accept nodes_idx instead of face_edges.
-    face_edges_xyz = np.empty((n_nodes, 2, 3), dtype=np.float64)
-    for i in range(n_nodes):
-        # edge is formed by nodes at (i1, i2)
-        i1 = nodes_idx[i]
-        i2 = nodes_idx[i + 1] if i < max_i_node else nodes_idx[0]
-        face_edges_xyz[i, 0, 0] = node_x[i1]
-        face_edges_xyz[i, 0, 1] = node_y[i1]
-        face_edges_xyz[i, 0, 2] = node_z[i1]
-        face_edges_xyz[i, 1, 0] = node_x[i2]
-        face_edges_xyz[i, 1, 1] = node_y[i2]
-        face_edges_xyz[i, 1, 2] = node_z[i2]
-
     # Check if face_edges contains pole points
-    has_north_pole = pole_point_inside_polygon(1, face_edges_xyz)
-    has_south_pole = pole_point_inside_polygon(-1, face_edges_xyz)
+    has_north_pole = pole_point_inside_polygon(1, nodes_idx, node_x, node_y, node_z)
+    has_south_pole = pole_point_inside_polygon(-1, nodes_idx, node_x, node_y, node_z)
 
     # Initialize latlonbox result: ((lat_min, lat_max), (lon_min, lon_max))
     llb = ((np.nan, np.nan), (np.nan, np.nan))
