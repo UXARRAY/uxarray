@@ -12,7 +12,7 @@ import xarray as xr
 from xarray.core.options import OPTIONS
 from xarray.core.utils import UncachedAccessor
 
-from uxarray.constants import INT_FILL_VALUE
+from uxarray.constants import ERROR_TOLERANCE, INT_FILL_VALUE
 from uxarray.conventions import ugrid
 
 # Import the utility function for opening datasets with fallback
@@ -21,6 +21,7 @@ from uxarray.errors import DimensionError, GridInvalidError
 from uxarray.formatting_html import grid_repr
 from uxarray.grid.angles import (
     _compute_equiangle_skewness,
+    _compute_face_is_concave,
     _compute_face_node_angles_convex,
 )
 from uxarray.grid.area import _get_all_face_area_from_coords
@@ -1804,6 +1805,34 @@ class Grid:
         """Boolean indicated whether the Grid is strictly composed of
         triangular faces."""
         return self.n_max_face_nodes == 3
+
+    @property
+    def face_is_concave(self) -> xr.DataArray:
+        """Boolean indicating whether each face is concave on the sphere,
+        i.e. whether its consecutive great-circle edges turn in both
+        directions.
+
+        Dimensions: ``(n_face, )``
+        """
+        if "face_is_concave" not in self._ds:
+            self._ds["face_is_concave"] = xr.DataArray(
+                _compute_face_is_concave(
+                    self.node_x.values,
+                    self.node_y.values,
+                    self.node_z.values,
+                    self.face_node_connectivity.values,
+                    self.n_nodes_per_face.values,
+                    ERROR_TOLERANCE,
+                ),
+                dims=["n_face"],
+                attrs={"long_name": "Whether each face is concave."},
+            )
+        return self._ds["face_is_concave"]
+
+    @property
+    def concave(self):
+        """Boolean indicated whether the Grid contains any concave faces."""
+        return bool(self.face_is_concave.any())
 
     @property
     def partial_sphere_coverage(self):
