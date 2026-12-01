@@ -491,11 +491,13 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         Rasterize data onto the GeoAxes
 
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
         >>> raster = uxds["psi"].to_raster(ax=ax)
 
         Use :meth:`~cartopy.mpl.geoaxes.GeoAxes.imshow` to visualize the raster
 
-        >>> ax.imshow(raster, origin="lower", extent=ax.get_xlim() + ax.get_ylim())
+        >>> _ = ax.imshow(raster, origin="lower", extent=ax.get_xlim() + ax.get_ylim())
 
         """
         _raise_hint_if_optional_deps_missing("cartopy")
@@ -708,7 +710,7 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
         Open a UXarray dataset and compute the integral
 
         >>> import uxarray as ux
-        >>> uxds = ux.open_dataset("grid.ug", "centroid_pressure_data_ug")
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
         >>> integral = uxds["psi"].integrate()
 
         Integrate with a higher-order quadrature rule
@@ -791,17 +793,25 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         Examples
         --------
-        # Non-conservative averaging from -90° to 90° at 10° intervals by default
-        >>> uxds["var"].zonal_mean()
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
 
-        # Single latitude (non-conservative) over 30° latitude
-        >>> uxds["var"].zonal_mean(lat=30.0)
+        Non-conservative averaging from -90° to 90° at 10° intervals by default
 
-        # Conservative averaging over latitude bands
-        >>> uxds["var"].zonal_mean(lat=(-60, 60, 10), conservative=True)
+        >>> dict(uxds["psi"].zonal_mean().sizes)
+        {'latitudes': 19}
 
-        # Conservative with explicit band edges
-        >>> uxds["var"].zonal_mean(lat=[-90, -30, 0, 30, 90], conservative=True)
+        Single latitude (non-conservative) over 30° latitude
+
+        >>> zm = uxds["psi"].zonal_mean(lat=30.0)
+
+        Conservative averaging over latitude bands
+
+        >>> zm = uxds["psi"].zonal_mean(lat=(-60, 60, 10), conservative=True)
+
+        Conservative with explicit band edges
+
+        >>> zm = uxds["psi"].zonal_mean(lat=[-90, -30, 0, 30, 90], conservative=True)
 
         Notes
         -----
@@ -967,8 +977,10 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         Examples
         --------
-        >>> uxds["var"].zonal_anomaly()
-        >>> uxds["var"].zonal_anomaly(lat=(-60, 60, 5), conservative=True)
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
+        >>> anom = uxds["psi"].zonal_anomaly()
+        >>> anom = uxds["psi"].zonal_anomaly(lat=(-60, 60, 5), conservative=True)
 
         See Also
         --------
@@ -1047,11 +1059,16 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         Examples
         --------
-        # Range from 0° to 5° at 0.5° intervals, around the central point lon,lat=10,50
-        >>> az = uxds["var"].azimuthal_mean(
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
+
+        Range from 0° to 5° at 0.5° intervals, around the central point lon,lat=10,50
+
+        >>> az = uxds["psi"].azimuthal_mean(
         ...     center_coord=(10, 50), outer_radius=5.0, radius_step=0.5
         ... )
-        >>> az.plot(title="Azimuthal Mean")
+        >>> dict(az.sizes)
+        {'radius': 11}
 
         Notes
         -----
@@ -1151,6 +1168,8 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         Example
         -------
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("quad-hexagon")
         >>> weighted_mean = uxds["t2m"].weighted_mean()
 
         Raises
@@ -1659,7 +1678,7 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
             the result carries physical units: [u units]/meter
             (e.g. result has units of 1/s if u represents velocity).
             When ``False`` (or if the grid's ``sphere_radius`` is set to 1.0),
-            the result caries per-radian units: [u units]/radian.
+            the result carries per-radian units: [u units]/radian.
             (e.g. result has units of (m/s)/rad if u represents velocity).
 
             CAUTION: this scaling does not account for any radius increases
@@ -1685,7 +1704,11 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         Example
         -------
-        >>> uxds["var"].gradient()
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
+        >>> grad = uxds["psi"].gradient(scale_by_radius=False)
+        >>> list(grad.data_vars)
+        ['zonal_gradient', 'meridional_gradient']
         """
         from uxarray import UxDataset
 
@@ -1753,9 +1776,15 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         Example
         -------
-        >>> u_component = uxds["u_wind"]
-        >>> v_component = uxds["v_wind"]
+        Use the Gaussian and inverse Gaussian as illustrative vector components.
+
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("mpas-dyamond-30km-gradient")
+        >>> u_component = uxds["gaussian"]
+        >>> v_component = uxds["inverse_gaussian"]
         >>> curl_field = u_component.curl(v_component)
+        >>> curl_field.dims
+        ('n_face',)
         """
         # Input validation
         if not isinstance(other, UxDataArray):
@@ -1849,7 +1878,7 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
             the result carries physical units: [u units]/meter
             (e.g. result has units of 1/s if u represents velocity).
             When ``False`` (or if the grid's ``sphere_radius`` is set to 1.0),
-            the result caries per-radian units: [u units]/radian.
+            the result carries per-radian units: [u units]/radian.
             (e.g. result has units of (m/s)/rad if u represents velocity).
 
             CAUTION: this scaling does not account for any radius increases
@@ -1873,9 +1902,15 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         Example
         -------
-        >>> u_component = uxds["u_wind"]  # First component of vector field
-        >>> v_component = uxds["v_wind"]  # Second component of vector field
+        Use the Gaussian and inverse Gaussian as illustrative vector components.
+
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("mpas-dyamond-30km-gradient")
+        >>> u_component = uxds["gaussian"]
+        >>> v_component = uxds["inverse_gaussian"]
         >>> div_field = u_component.divergence(v_component)
+        >>> div_field.dims
+        ('n_face',)
         """
         if not isinstance(other, UxDataArray):
             raise TypeError(
@@ -1951,6 +1986,74 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
             "description": (
                 "Divergence of vector field computed as ∂u/∂x + ∂v/∂y - v·tan(φ)/a, "
                 "with u, x zonal; v, y meridional; φ=latitude; a=sphere radius."
+            ),
+        }
+        result = result.assign_attrs(attrs)
+        return result
+
+    def laplacian(self, *, scale_by_radius: bool = True) -> UxDataArray:
+        """
+        Computes the Laplacian of this UxDataArray in the horizontal direction
+        (i.e., along the unstructured grid dimension).
+
+        The formula is: laplacian(q) = div(grad(q)) = ∂²q/∂x² + ∂²q/∂y² - (∂q/∂y)·tan(φ)/a,
+        where q is a scalar field, φ=latitude, and a=sphere radius.
+        where x corresponds to the zonal direction and y the meridional direction.
+
+        Parameters
+        ----------
+        scale_by_radius : bool, default=True
+            Whether to divide unit-sphere derivatives by ``uxgrid.sphere_radius``.
+            When ``True`` (and the grid's ``sphere_radius`` is set correctly),
+            the result carries physical units: [q units]/meter^2
+            (e.g. result has units of 1/(m*s) if q represents velocity).
+            When ``False`` (or if the grid's ``sphere_radius`` is set to 1.0),
+            the result carries per-radian^2 units: [q units]/radian^2.
+            (e.g. result has units of (m/s)/rad^2 if q represents velocity).
+
+            CAUTION: this scaling does not account for any radius increases
+            due to vertical levels; it simply divides by ``uxgrid.sphere_radius``.
+
+        Returns
+        -------
+        laplacian : UxDataArray
+            The Laplacian of the scalar field, as a UxDataArray.
+            Units determined by ``scale_by_radius``.
+
+        Example
+        -------
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("mpas-dyamond-30km-gradient")
+        >>> lap = uxds["gaussian"].laplacian()
+        >>> lap.dims
+        ('n_face',)
+        """
+        # Compute the gradient of the scalar field
+        grad_q_zonal, grad_q_meridional = _compute_gradient(
+            self, scale_by_radius=scale_by_radius
+        )
+
+        # Compute the divergence of the gradient to get the Laplacian
+        result = grad_q_zonal.divergence(
+            grad_q_meridional, scale_by_radius=scale_by_radius
+        )
+
+        # bookkeeping for units
+        units = grad_q_zonal.attrs["units"]  # ends with "/m" or "/rad".
+        u_numer, u_denom = units.rsplit("/", 1)
+        units = f"{u_numer}/{u_denom}^2"  # e.g., input has "K", output has "K/m^2".
+
+        # bookkeeping for name & attrs
+        result = result.rename("laplacian")
+        self_longname = self.name if self.name is not None else "unnamed_array"
+        attrs = {
+            "long_name": f"Laplacian of {self_longname}",
+            "units": units,
+            "derivative": "laplacian",
+            "description": (
+                "Laplacian of scalar field q computed as div(grad(q)) "
+                "== ∂²q/∂x² + ∂²q/∂y² - (∂q/∂y)·tan(φ)/a, "
+                "with x zonal; y meridional; φ=latitude; a=sphere radius."
             ),
         }
         result = result.assign_attrs(attrs)
@@ -2431,7 +2534,9 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
             ugrid_dims = uxgrid._source_dims_dict
 
         # map each dimension to its UGRID equivalent
-        da = _map_dims_to_ugrid(da, ugrid_dims, uxgrid)
+        da = _map_dims_to_ugrid(
+            da, ugrid_dims, uxgrid, _fname="UxDataArray.from_xarray"
+        )
 
         return cls(da, uxgrid=uxgrid)
 
@@ -2526,7 +2631,7 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
         GridInvalidError
             If any face still references a coincident duplicate node.
         """
-        grid = self.uxgrid._prepare_for_dual()
+        grid = self.uxgrid
         if _check_duplicate_nodes_indices(grid):
             raise GridInvalidError(
                 "Duplicate nodes found in UxDataArray's uxgrid; cannot get_dual()"

@@ -156,8 +156,8 @@ class Grid:
     --------
 
     >>> import uxarray as ux
-    >>> grid_path = "/path/to/grid.nc"
-    >>> data_path = "/path/to/data.nc"
+    >>> grid_path = ux.tutorial.file_path("outCSne30-vortex", "grid")
+    >>> data_path = ux.tutorial.file_path("outCSne30-vortex", "data")
 
     1. Open a grid file with `uxarray.open_grid()`:
 
@@ -167,7 +167,8 @@ class Grid:
     `uxarray.open_dataset()`, then access the ``Grid``.:
 
     >>> uxds = ux.open_dataset(grid_path, data_path)
-    >>> uxds.uxgrid
+    >>> uxds.uxgrid.n_face
+    5400
     """
 
     def __init__(
@@ -402,8 +403,35 @@ class Grid:
 
         Examples
         --------
+        Write two square polygons to a GeoJSON file and read them back
+
+        >>> import json
+        >>> import os
+        >>> import tempfile
         >>> import uxarray as ux
-        >>> grid = ux.Grid.from_file("path/to/file.shp", backend="geopandas")
+        >>> squares = {
+        ...     "type": "FeatureCollection",
+        ...     "features": [
+        ...         {
+        ...             "type": "Feature",
+        ...             "properties": {},
+        ...             "geometry": {
+        ...                 "type": "Polygon",
+        ...                 "coordinates": [
+        ...                     [[x, 0], [x + 10, 0], [x + 10, 10], [x, 10], [x, 0]]
+        ...                 ],
+        ...             },
+        ...         }
+        ...         for x in (0, 10)
+        ...     ],
+        ... }
+        >>> with tempfile.TemporaryDirectory() as tmp:
+        ...     path = os.path.join(tmp, "squares.geojson")
+        ...     with open(path, "w") as f:
+        ...         json.dump(squares, f)
+        ...     grid = ux.Grid.from_file(path, backend="geopandas")
+        >>> grid.n_face
+        2
 
         Note
         ----
@@ -536,11 +564,14 @@ class Grid:
 
         Examples
         --------
+        >>> import numpy as np
         >>> import uxarray as ux
-        >>> node_lon, node_lat, face_node_connectivity, fill_value = ...
-        >>> uxgrid = ux.Grid.from_ugrid(
-        ...     node_lon, node_lat, face_node_connectivity, fill_value
-        ... )
+        >>> node_lon = np.array([0.0, 1.0, 1.0, 0.0])
+        >>> node_lat = np.array([0.0, 0.0, 1.0, 1.0])
+        >>> face_node_connectivity = np.array([[0, 1, 2], [0, 2, 3]])
+        >>> uxgrid = ux.Grid.from_topology(node_lon, node_lat, face_node_connectivity)
+        >>> uxgrid.n_face
+        2
         """
 
         if dims_dict is None:
@@ -737,11 +768,11 @@ class Grid:
         None
             This method constructs the face_lon and face_lat attributes for the grid object.
 
-        Usage
-        -----
+        Examples
+        --------
         >>> import uxarray as ux
-        >>> uxgrid = ux.open_grid("GRID_FILE_NAME")
-        >>> face_lat = uxgrid.construct_face_center(method="welzl")
+        >>> uxgrid = ux.tutorial.open_grid("outCSne30")
+        >>> uxgrid.construct_face_centers(method="welzl")
         """
         if method == "cartesian average":
             _populate_face_centroids(self, repopulate=True)
@@ -819,7 +850,10 @@ class Grid:
 
         Examples
         --------
-        >>> uxgrid["face_node_connectivity"]
+        >>> import uxarray as ux
+        >>> uxgrid = ux.tutorial.open_grid("quad-hexagon")
+        >>> uxgrid["face_node_connectivity"].shape
+        (4, 6)
         """
         return getattr(self, item)
 
@@ -864,9 +898,7 @@ class Grid:
     @property
     def dims(self) -> set:
         """Names of all unstructured grid dimensions."""
-        from uxarray.conventions.ugrid import DIM_NAMES
-
-        return {dim for dim in DIM_NAMES if dim in self._ds.dims}
+        return {dim for dim in ugrid.DIM_NAMES if dim in self._ds.dims}
 
     @property
     def sizes(self) -> dict:
@@ -994,6 +1026,17 @@ class Grid:
             The maximum number of edges that can surround an edge.
         """
         return self.edge_edge_connectivity.shape[1]
+
+    @property
+    def n_max_node_nodes(self) -> int:
+        """Maximum number of nodes surrounding a single node.
+
+        Returns
+        -------
+        n_max_node_nodes : int
+            The maximum number of nodes that can surround a node.
+        """
+        return self.node_node_connectivity.shape[1]
 
     @property
     def n_max_node_faces(self) -> int:
@@ -1927,10 +1970,12 @@ class Grid:
         Examples
         --------
         >>> import uxarray as ux
-        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")  # doctest: +SKIP
-        >>> nb = uxds.uxgrid.neighborhood(r=5.0)  # doctest: +SKIP
-        >>> smooth = nb.mean(uxds["psi"])  # doctest: +SKIP
-        >>> p90 = nb.percentile(uxds["psi"], q=90)  # doctest: +SKIP
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
+        >>> nb = uxds.uxgrid.neighborhood(r=5.0)
+        >>> smooth = nb.mean(uxds["psi"])
+        >>> p90 = nb.percentile(uxds["psi"], q=90)
+        >>> smooth.sizes == p90.sizes == uxds["psi"].sizes
+        True
 
         See Also
         --------
@@ -2070,7 +2115,7 @@ class Grid:
         Open a grid from a file path:
 
         >>> import uxarray as ux
-        >>> uxgrid = ux.open_grid("grid_filename.nc")
+        >>> uxgrid = ux.tutorial.open_grid("outCSne30")
 
         Obtain SpatialHash instance:
 
@@ -2794,26 +2839,6 @@ class Grid:
 
         return copy.deepcopy(line_collection)
 
-    def _prepare_for_dual(self):
-        """Canonicalize deferred lazy topology without modifying the source grid."""
-        required = ["face_node_connectivity"]
-        if "node_lon" in self._ds and "node_lat" in self._ds:
-            required.extend(["node_lon", "node_lat"])
-        else:
-            required.extend(["node_x", "node_y", "node_z"])
-        if not any(self._ds[name].chunks is not None for name in required):
-            return self
-        grid_ds = self._ds.copy(deep=False)
-        computed = self._ds[required].compute()
-        for name in required:
-            grid_ds[name] = computed[name]
-        return type(self)(
-            grid_ds,
-            self.source_grid_spec,
-            source_dims_dict=self._source_dims_dict,
-            merge_coincident_nodes=self._merge_coincident_nodes,
-        )
-
     def get_dual(self, check_duplicate_nodes: bool | None = None):
         """Compute the dual for a grid, which constructs a new grid centered
         around the nodes, where the nodes of the primal become the face centers
@@ -2846,18 +2871,17 @@ class Grid:
                 stacklevel=2,
             )
 
-        grid = self._prepare_for_dual()
-        if _check_duplicate_nodes_indices(grid):
+        if _check_duplicate_nodes_indices(self):
             raise GridInvalidError("Duplicate nodes found, cannot construct dual")
 
         # Get dual mesh node face connectivity
-        dual_node_face_conn = construct_dual(grid=grid)
+        dual_node_face_conn = construct_dual(grid=self)
 
         # Primal face centers become dual nodes. Repeated primal faces can have
         # coincident centers even when primal nodes are canonical, so the dual
         # must also canonicalize its connectivity.
         dual_ds = _read_topology(
-            grid.face_lon.data, grid.face_lat.data, dual_node_face_conn, None, 0
+            self.face_lon.data, self.face_lat.data, dual_node_face_conn, None, 0
         )
         dual = type(self)(dual_ds, "User Defined Topology")
 
@@ -3132,15 +3156,18 @@ class Grid:
         Examples
         --------
 
+        >>> import uxarray as ux
+        >>> uxgrid = ux.tutorial.open_grid("outCSne30")
+
         Query a single spherical point
 
         >>> face_indices, counts = uxgrid.get_faces_containing_point(points=(0.0, 0.0))
 
         Query a single Cartesian point
 
-         >>> face_indices, counts = uxgrid.get_faces_containing_point(
-         ...     points=[0.0, 0.0, 1.0]
-         ... )
+        >>> face_indices, counts = uxgrid.get_faces_containing_point(
+        ...     points=[0.0, 0.0, 1.0]
+        ... )
 
         Query multiple points at once
 

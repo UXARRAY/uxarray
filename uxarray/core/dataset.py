@@ -17,6 +17,7 @@ from uxarray.core.arithmetic import UxSupportsArithmetic
 from uxarray.core.dataarray import UxDataArray
 from uxarray.core.utils import (
     _map_dims_to_ugrid,
+    _map_structured_dims_to_ugrid,
     _open_dataset_with_fallback,
     _resolve_coordinate_labels_to_indices,
     _validate_indexers,
@@ -329,7 +330,9 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
 
         uxgrid = Grid.from_dataset(ds)
 
-        ds = _map_dims_to_ugrid(ds, uxgrid._source_dims_dict, uxgrid)
+        ds = _map_structured_dims_to_ugrid(
+            ds, uxgrid._source_dims_dict, uxgrid, _fname="UxDataset.from_structured"
+        )
 
         # Drop spatial coordinates
         coords_to_drop = [
@@ -372,7 +375,7 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
             ugrid_dims = uxgrid._source_dims_dict
 
         # map each dimension to its UGRID equivalent
-        ds = _map_dims_to_ugrid(ds, ugrid_dims, uxgrid)
+        ds = _map_dims_to_ugrid(ds, ugrid_dims, uxgrid, _fname="UxDataset.from_xarray")
 
         return cls(ds, uxgrid=uxgrid)
 
@@ -839,12 +842,13 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
         Open a UXarray dataset and integrate every data variable
 
         >>> import uxarray as ux
-        >>> uxds = ux.open_dataset("grid.ug", "centroid_pressure_data_ug")
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
         >>> integral = uxds.integrate()
 
-        Access the integral of a single variable
+        Access the integral of a single variable (approximately 4*pi)
 
-        >>> integral["psi"]
+        >>> integral["psi"].item()  # doctest: +NUMBER
+        12.5664
         """
         integrated_vars = {}
         skipped = []
@@ -1003,7 +1007,7 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
         GridInvalidError
             If any face still references a coincident duplicate node.
         """
-        grid = self.uxgrid._prepare_for_dual()
+        grid = self.uxgrid
         if _check_duplicate_nodes_indices(grid):
             raise GridInvalidError(
                 "Duplicate nodes found in UxDataset's uxgrid; cannot get_dual()"
