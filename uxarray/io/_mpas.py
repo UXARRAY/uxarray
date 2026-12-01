@@ -14,14 +14,14 @@ def _mpas_to_ugrid_dims(in_ds, primal=True):
         source_dims_dict[in_ds["verticesOnCell"].dims[1]] = ugrid.N_MAX_FACE_NODES_DIM
 
         if "verticesOnEdge" in in_ds:
-            source_dims_dict[in_ds["verticesOnEdge"].dims[0]] = "n_edge"
+            source_dims_dict[in_ds["verticesOnEdge"].dims[0]] = ugrid.EDGE_DIM
     else:
         source_dims_dict[in_ds["latCell"].dims[0]] = ugrid.NODE_DIM
         source_dims_dict[in_ds["cellsOnVertex"].dims[0]] = ugrid.FACE_DIM
         source_dims_dict[in_ds["cellsOnVertex"].dims[1]] = ugrid.N_MAX_FACE_NODES_DIM
 
         if "cellsOnEdge" in in_ds:
-            source_dims_dict[in_ds["cellsOnEdge"].dims[0]] = "n_edge"
+            source_dims_dict[in_ds["cellsOnEdge"].dims[0]] = ugrid.EDGE_DIM
 
     return source_dims_dict
 
@@ -56,7 +56,7 @@ def _primal_to_ugrid(in_ds, out_ds):
 
     if "verticesOnEdge" in in_ds:
         _parse_edge_nodes(in_ds, out_ds, "primal")
-        source_dims_dict[in_ds["verticesOnEdge"].dims[0]] = "n_edge"
+        source_dims_dict[in_ds["verticesOnEdge"].dims[0]] = ugrid.EDGE_DIM
 
     if "edgesOnCell" in in_ds:
         _parse_face_edges(in_ds, out_ds, mesh_type="primal")
@@ -120,7 +120,7 @@ def _dual_to_ugrid(in_ds, out_ds):
 
     if "cellsOnEdge" in in_ds:
         _parse_edge_nodes(in_ds, out_ds, mesh_type="dual")
-        source_dims_dict[in_ds["cellsOnEdge"].dims[0]] = "n_edge"
+        source_dims_dict[in_ds["cellsOnEdge"].dims[0]] = ugrid.EDGE_DIM
 
     if "edgesOnVertex" in in_ds:
         _parse_face_edges(in_ds, out_ds, mesh_type="dual")

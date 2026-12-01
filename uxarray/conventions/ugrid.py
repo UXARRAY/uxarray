@@ -34,6 +34,10 @@ DIM_NAMES = [
     "min_max",
 ]
 
+# These names are fixed and are not meant to be overridden at runtime; most of
+# the package spells the literals (e.g. "n_face") directly. The constants are
+# plain aliases, used mainly by grid readers next to the matching ``*_ATTRS``.
+# Within a module, stick to one style.
 NODE_DIM = "n_node"
 EDGE_DIM = "n_edge"
 FACE_DIM = "n_face"

@@ -195,7 +195,9 @@ def _encode_esmf(ds: xr.Dataset) -> xr.Dataset:
             [ds["node_lon"], ds["node_lat"]],
             dim=xr.DataArray([0, 1], dims="coordDim"),
         )
-        out_ds["nodeCoords"] = out_ds["nodeCoords"].rename({"n_node": "nodeCount"})
+        out_ds["nodeCoords"] = out_ds["nodeCoords"].rename(
+            {ugrid.NODE_DIM: "nodeCount"}
+        )
         out_ds["nodeCoords"] = out_ds["nodeCoords"].transpose("nodeCount", "coordDim")
         out_ds["nodeCoords"] = out_ds["nodeCoords"].assign_attrs(units="degrees")
         # Clean up unwanted attributes
@@ -254,7 +256,7 @@ def _encode_esmf(ds: xr.Dataset) -> xr.Dataset:
             dim=xr.DataArray([0, 1], dims="coordDim"),
         )
         out_ds["centerCoords"] = out_ds["centerCoords"].rename(
-            {"n_face": "elementCount"}
+            {ugrid.FACE_DIM: "elementCount"}
         )
         out_ds["centerCoords"] = out_ds["centerCoords"].transpose(
             "elementCount", "coordDim"
