@@ -9,9 +9,6 @@ from uxarray.conventions import ugrid
 from uxarray.grid.connectivity import _replace_fill_values
 from uxarray.grid.coordinates import _lonlat_rad_to_xyz, _xyz_to_lonlat_deg
 
-# Producer name written into (and looked for in) "qa_records"
-_WRITER_NAME = "uxarray"
-
 
 def _written_by_uxarray(ext_ds):
     """Whether ``ext_ds`` was produced by :func:`_encode_exodus`.
@@ -24,7 +21,7 @@ def _written_by_uxarray(ext_ds):
         return False
 
     records = np.asarray(ext_ds["qa_records"].values, dtype="S").ravel()
-    return _WRITER_NAME.encode() in records
+    return b"uxarray" in records
 
 
 # Exodus Number is one-based.
@@ -202,7 +199,7 @@ def _encode_exodus(ds, outfile=None):
 
     # --- QA Records ---
     ux_exodus_version = "1.0"
-    qa_records = [[_WRITER_NAME], [ux_exodus_version], [date], [time]]
+    qa_records = [["uxarray"], [ux_exodus_version], [date], [time]]
     exo_ds["qa_records"] = xr.DataArray(
         data=np.array(qa_records, dtype="S"),
         dims=["num_qa_rec", "four"],

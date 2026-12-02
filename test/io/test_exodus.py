@@ -42,11 +42,11 @@ def test_encode_exodus_mixed_blocks(fill_value):
     pad = INT_FILL_VALUE if fill_value is None else fill_value
     uxgrid = ux.Grid.from_topology(
         node_lon=np.array([0.0, 10.0, 10.0, 0.0, 20.0]),
-        node_lat=np.array([0.0, 0.0, 10.0, 10.0, 0.0]),
+        node_lat=np.array([0.0, 0.0, 10.0, 10.0, -10.0]),
         face_node_connectivity=np.array([
             [0, 1, 2, 3],
+            [0, 4, 1, pad],
             [1, 4, 2, pad],
-            [0, 3, 4, pad],
         ]),
         fill_value=fill_value,
     )
@@ -81,12 +81,12 @@ def test_encode_exodus_mixed_round_trip_preserves_face_order(tmp_path):
     """
     face_node_connectivity = np.array([
         [0, 1, 2, 3],
+        [0, 4, 1, INT_FILL_VALUE],
         [1, 4, 2, INT_FILL_VALUE],
-        [0, 3, 4, INT_FILL_VALUE],
     ])
     uxgrid = ux.Grid.from_topology(
         node_lon=np.array([0.0, 10.0, 10.0, 0.0, 20.0]),
-        node_lat=np.array([0.0, 0.0, 10.0, 10.0, 0.0]),
+        node_lat=np.array([0.0, 0.0, 10.0, 10.0, -10.0]),
         face_node_connectivity=face_node_connectivity,
         fill_value=INT_FILL_VALUE,
     )
