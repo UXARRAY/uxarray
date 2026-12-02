@@ -517,6 +517,52 @@ def test_open_dataset_geopandas(gridpath, tmp_path):
         ux.open_dataset(grid_path, data_path, cache=False, grid_kwargs={"cache": False})
 
 
+def test_open_dataset_chunk_grid_false(tmp_path):
+    """When chunk_grid=False but chunks are provided, ensure the data still gets chunked.
+    Includes regression tests for issues temporarily introduced while working on PR #1904.
+    """
+    # geopandas grid (no chunking support for the grid itself)
+    grid_path = TEST_MESHFILES / "shp" / "cb_2018_us_nation_20m" / "cb_2018_us_nation_20m.shp"
+    # No easy-to-access geopandas meshfile with data, so making a simple example here:
+    data_path = tmp_path / "data.nc"
+    grid = ux.open_grid(grid_path)
+    data = xr.Dataset({"simple_arange": ("n_face", np.arange(grid.n_face))})
+    data.to_netcdf(data_path)
+    dsA = ux.open_dataset(grid_path, data_path, chunks={"n_face": 20}, chunk_grid=False)
+    assert dsA.chunks["n_face"] == (20, 20, 20, 20, 2)
+    assert dict(dsA.uxgrid._ds.chunks) == {}
+    # Must still have same result if passing the grid object instead of the path
+    dsB = ux.open_dataset(grid, data_path, chunks={"n_face": 20}, chunk_grid=False)
+    assert dsB.chunks["n_face"] == (20, 20, 20, 20, 2)
+    assert dict(dsB.uxgrid._ds.chunks) == {}
+    dsC = ux.open_dataset(grid_path, data_path, chunks=-1, chunk_grid=False)
+    assert dsC.chunks["n_face"] == (82,)
+    assert dict(dsC.uxgrid._ds.chunks) == {}
+
+    # outCSne30: grid face dim is nMesh2_face, data face dim is ncol.
+    grid_path = ux.tutorial.file_path("outCSne30-vortex", "grid")
+    data_path = ux.tutorial.file_path("outCSne30-vortex", "data")
+    grid = ux.open_grid(grid_path)
+    dsA = ux.open_dataset(grid_path, data_path, chunks={"ncol": 2000}, chunk_grid=False)
+    assert dsA.chunks["n_face"] == (2000, 2000, 1400)
+    assert dict(dsA.uxgrid._ds.chunks) == {}
+    dsB = ux.open_dataset(grid, data_path, chunks={"ncol": 2000}, chunk_grid=False)
+    assert dsB.chunks["n_face"] == (2000, 2000, 1400)
+    assert dict(dsB.uxgrid._ds.chunks) == {}
+
+    # MPAS: grid and data share the face dim nCells, so the UGRID name
+    # n_face must be translated to nCells for the data too.
+    grid_path = TEST_MESHFILES / "mpas" / "QU" / "480" / "grid.nc"
+    data_path = TEST_MESHFILES / "mpas" / "QU" / "480" / "data.nc"
+    grid = ux.open_grid(grid_path)
+    dsA = ux.open_dataset(grid_path, data_path, chunks={"n_face": 500}, chunk_grid=False)
+    assert dsA.chunks["n_face"] == (500, 500, 500, 291)
+    assert dict(dsA.uxgrid._ds.chunks) == {}
+    dsB = ux.open_dataset(grid, data_path, chunks={"n_face": 500}, chunk_grid=False)
+    assert dsB.chunks["n_face"] == (500, 500, 500, 291)
+    assert dict(dsB.uxgrid._ds.chunks) == {}
+
+
 def test_copy_dataset(gridpath, datasetpath):
     """Loads a single dataset with its grid topology file using uxarray's
     open_dataset call and make a copy of the object."""

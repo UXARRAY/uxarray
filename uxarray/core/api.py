@@ -103,6 +103,11 @@ def open_grid(
 
     >>> uxgrid = ux.open_grid("grid_filename.nc", chunks=-1)
     """
+    # The actual input value for the chunk_grid kwarg:
+    _chunk_grid = kwargs.pop("chunk_grid", True)
+    # Whether to do any chunking:
+    _chunking = chunks is not None and _chunk_grid
+
     # geopandas bookkeeping (must handle this before match_chunks_to_ugrid(),
     # which calls xr.open_dataset on the file and fails for geopandas files)
     is_geopandas_file = (
@@ -115,8 +120,6 @@ def open_grid(
         # (intentionally silently ignore merge_coincident_nodes; see docstring)
         kwargs.pop("merge_coincident_nodes", None)
         # special case for chunks/chunk_grid kwargs: ignore if values imply no chunking.
-        _chunk_grid = kwargs.pop("chunk_grid", True)
-        _chunking = chunks is not None and _chunk_grid
         _got_kw = list(kwargs.keys()) + (["chunks"] if _chunking else [])
         # generic kw handling
         if len(_got_kw) > 0:
@@ -128,15 +131,11 @@ def open_grid(
                 errmsg += " chunk_grid=True, chunks is not None, and"
             errmsg += " filepath={grid_filename_or_obj!r}."
             raise TypeError(errmsg)
-        # geopandas doesn't support chunking; force chunks=None to avoid match_chunks_to_ugrid() below.
-        chunks = None
 
     # kwargs bookkeeping
-    if chunks is not None:
+    if chunks is not None and not is_geopandas_file:
         chunks = match_chunks_to_ugrid(grid_filename_or_obj, chunks)
-
-    chunk_grid = kwargs.pop("chunk_grid", chunks is not None)
-    grid_chunks = chunks if chunk_grid else None
+    grid_chunks = chunks if _chunking else None
     merge_coincident_nodes = kwargs.pop("merge_coincident_nodes", True)
 
     # Special case for FESOM2 ASCII Dataset (stored as a directory)
