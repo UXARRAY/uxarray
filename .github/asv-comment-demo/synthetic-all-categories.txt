@@ -1,0 +1,30 @@
+
+Benchmarks that have improved:
+
+| Change   | Before [0e6c2314] <v2026.11.0>   | After [8ee8f56e]   | Ratio   | Benchmark (Parameter)                             |
+|----------|----------------------------------|--------------------|---------|---------------------------------------------------|
+| -        | 1.22±0.04ms                      | 610±20μs           | 0.50    | connectivity.Connectivity.time_edge_node('480km') |
+| *        | failed                           | 5.10±0.1ms         | n/a     | mpas_ocean.Integrate.time_integrate('480km')      |
+
+Benchmarks that have stayed the same:
+
+| Change   | Before [0e6c2314] <v2026.11.0>   | After [8ee8f56e]   | Ratio   | Benchmark (Parameter)                             |
+|----------|----------------------------------|--------------------|---------|---------------------------------------------------|
+|          | 967±10μs                         | 965±40μs           | 1.00    | connectivity.Connectivity.time_edge_face('120km') |
+|          | 466±6μs                          | 472±20μs           | 1.01    | connectivity.Connectivity.time_edge_face('480km') |
+|          | 6.43±0.2ms                       | 6.37±0.1ms         | 0.99    | connectivity.Connectivity.time_edge_node('120km') |
+|          | 70.9±4μs                         | 75.2±3μs           | ~1.06   | connectivity.Connectivity.time_face_edge('120km') |
+
+Benchmarks that have got worse:
+
+| Change   | Before [0e6c2314] <v2026.11.0>   | After [8ee8f56e]   | Ratio   | Benchmark (Parameter)                               |
+|----------|----------------------------------|--------------------|---------|-----------------------------------------------------|
+| +        | 120±2ms                          | 1.68±0.03s         | 14.00   | import.Imports.timeraw_import_uxarray               |
+| +        | 277M                             | 386M               | 1.39    | import.Imports.track_peakmem_import_uxarray         |
+| !        | 2.30±0.05ms                      | failed             | n/a     | mpas_ocean.ZonalAverage.time_zonal_average('120km') |
+
+Benchmarks that are not comparable:
+
+| Change   | Before [0e6c2314] <v2026.11.0>   | After [8ee8f56e]   |   Ratio | Benchmark (Parameter)                            |
+|----------|----------------------------------|--------------------|---------|--------------------------------------------------|
+| x        | 3.41±0.1ms                       | 3.52±0.1ms         |    1.03 | face_bounds.FaceBounds.time_face_bounds('480km') |

@@ -9,7 +9,8 @@ name: ASV Benchmarking (Comment)
 
 on:
   workflow_run:
-    workflows: ["ASV Benchmarking (PR)"]
+    # TEMPORARY (fork test only): "ASV Comment Demo" replays recorded results.
+    workflows: ["ASV Benchmarking (PR)", "ASV Comment Demo"]
     types:
       - completed
 

@@ -1,0 +1,51 @@
+name: ASV Comment Demo
+
+# TEMPORARY test harness for UXARRAY/uxarray#1872 on a fork. Do not merge.
+# Stands in for "ASV Benchmarking (PR)": it uploads a recorded
+# `asv compare --split` output as the same artifact, so the unmodified script
+# in asv-benchmarking-comment.yml runs via workflow_run exactly as it would in
+# production. See .github/asv-comment-demo/README.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: PR or issue number in this repository to comment on
+        required: true
+      fixture:
+        description: Which recorded comparison to post
+        type: choice
+        options:
+          - real-pr1872
+          - synthetic-all-categories
+        default: real-pr1872
+
+permissions:
+  contents: read
+
+jobs:
+  stage-results:
+    name: Stage recorded benchmark results
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Write the files the benchmark workflow would upload
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          FIXTURE: ${{ inputs.fixture }}
+        run: |
+          set -eu
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "pr_number must be a number"; exit 1; }
+          mkdir -p out
+          cp ".github/asv-comment-demo/${FIXTURE}.txt" out/asv_compare_results.txt
+          echo "$PR_NUMBER" > out/pr_number.txt
+          cat out/asv_compare_results.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: asv-benchmark-results-Linux
+          path: |
+            out/asv_compare_results.txt
+            out/pr_number.txt
+          if-no-files-found: error
