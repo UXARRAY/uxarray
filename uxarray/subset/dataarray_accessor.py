@@ -31,7 +31,7 @@ class DataArraySubsetAccessor:
         subset grid only stores the ``_subgrid_edge_indices`` used to slice
         that data when the connectivity exists (see #1888)."""
         if "n_edge" in self.uxda.dims:
-            self.uxda.uxgrid.face_edge_connectivity
+            _ = self.uxda.uxgrid.face_edge_connectivity
 
     def bounding_box(
         self,
