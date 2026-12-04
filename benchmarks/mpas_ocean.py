@@ -326,6 +326,56 @@ class ZonalAverage(DatasetBenchmark):
         self.uxds['bottomDepth'].zonal_mean(lat=(-45, 45, lat_step))
 
 
+class ZonalAverageDask(DatasetBenchmark):
+    """Non-conservative zonal mean of time-stacked data, chunked three ways.
+
+    1-degree latitudes, so any per-latitude growth of the dask graph shows up
+    in both the timing and the task count.
+    """
+
+    param_names = DatasetBenchmark.param_names + ['chunking']
+    params = DatasetBenchmark.params + [['numpy', 'time_chunks', 'grid_chunks']]
+
+    n_time = 12
+    lat = (-45, 45, 1)
+
+    def setup(self, resolution, chunking):
+        self.uxds, self.uxda = _once_per_process(
+            ('ZonalAverageDask', resolution, chunking),
+            lambda: self._prepare(resolution, chunking))
+
+    def _prepare(self, resolution, chunking):
+        super().setup(resolution)
+        # Grid bounds are cached up front, as in ZonalAverage.
+        _ = self.uxds.uxgrid.bounds
+
+        base = self.uxds[data_var].values
+        stacked = np.broadcast_to(base, (self.n_time,) + base.shape).copy()
+        uxda = ux.UxDataArray(stacked, dims=('time', 'n_face'),
+                              uxgrid=self.uxds.uxgrid)
+        if chunking == 'time_chunks':
+            uxda = uxda.chunk({'time': 1})
+        elif chunking == 'grid_chunks':
+            uxda = uxda.chunk({'time': 1,
+                               'n_face': uxda.sizes['n_face'] // 4})
+
+        # One run here to compile the njit weight kernels.
+        _ = uxda.zonal_mean(lat=self.lat).compute()
+        return self.uxds, uxda
+
+    def time_zonal_average(self, resolution, chunking):
+        _ = self.uxda.zonal_mean(lat=self.lat).compute()
+
+    def track_graph_tasks(self, resolution, chunking):
+        """Tasks in the result's dask graph; 0 for numpy input."""
+        data = self.uxda.zonal_mean(lat=self.lat).data
+        if not hasattr(data, '__dask_graph__'):
+            return 0
+        return len(data.__dask_graph__())
+
+    track_graph_tasks.unit = "tasks"
+
+
 class AzimuthalAverage(DatasetBenchmark):
     def setup(self, resolution, *args, **kwargs):
         super().setup(resolution, *args, **kwargs)
