@@ -1,4 +1,5 @@
 import numpy as np
+import xarray as xr
 from numba import njit
 
 from uxarray.errors import DimensionError
@@ -16,48 +17,80 @@ from uxarray.grid.utils import (
 
 
 def _compute_non_conservative_zonal_mean(uxda, latitudes, use_robust_weights=False):
-    """Computes the non-conservative zonal mean across one or more latitudes."""
-    import dask.array as da
+    """Computes the non-conservative zonal mean across one or more latitudes.
 
-    uxgrid = uxda.uxgrid
-    n_nodes_per_face = uxgrid.n_nodes_per_face.values
+    The face weights at each latitude depend only on the grid, never on the
+    data, so they are assembled once into a sparse ``(n_lat, n_face)`` operator
+    and applied to the data in a single pass.
 
-    face_axis = uxda.get_axis_num("n_face")
-
-    shape = list(uxda.shape)
-    shape[face_axis] = len(latitudes)
-
+    Returns
+    -------
+    result : numpy.ndarray or dask.array.Array
+        ``uxda``'s data with the ``n_face`` axis replaced, in place, by one
+        entry per latitude. Latitudes with no usable faces are NaN.
+    """
     if np.issubdtype(uxda.dtype, np.integer) or np.issubdtype(uxda.dtype, np.bool_):
         # Promote integers/bools so we can represent NaNs
-        result_dtype = np.float64
+        result_dtype = np.dtype(np.float64)
     else:
         # Preserve existing float/complex dtype
         result_dtype = uxda.dtype
 
-    if isinstance(uxda.data, da.Array):
-        # Pre-fill with NaNs so empty slices stay missing without extra work
-        result = da.full(shape, np.nan, dtype=result_dtype)
-    else:
-        # Create a NumPy array for storing results
-        result = np.full(shape, np.nan, dtype=result_dtype)
+    operator, valid = _build_zonal_line_operator(
+        uxda.uxgrid, latitudes, use_robust_weights
+    )
+    return _apply_face_operator(uxda, operator, valid, "latitudes", result_dtype)
+
+
+def _build_zonal_line_operator(uxgrid, latitudes, use_robust_weights=False):
+    """Sparse operator holding each latitude's face weights.
+
+    Row ``i`` holds the weights of the faces that intersect ``latitudes[i]``.
+    The weights are already normalized to sum to 1 per row, so applying the
+    operator yields the zonal mean directly.
+
+    Candidate faces whose weight is exactly zero (they only touch the
+    latitude) are stored as explicit zeros, so a NaN in such a face still
+    makes that latitude NaN, as a dense weighted sum would.
+
+    Parameters
+    ----------
+    uxgrid : Grid
+    latitudes : array-like
+        Latitudes in degrees.
+    use_robust_weights : bool, default=False
+        Use the sweep-line weights instead of the arc-length weights.
+
+    Returns
+    -------
+    operator : scipy.sparse.csr_array, shape (n_lat, n_face)
+    valid : numpy.ndarray of bool, shape (n_lat,)
+        False where no face intersects the latitude or the weights are
+        degenerate. Those rows are empty and their result is NaN.
+    """
+    from scipy import sparse
+
+    n_lat = len(latitudes)
 
     # Grid arrays are read once here and passed to the per-latitude subset
     # builder. The whole-grid (n_face, n_max, 2, 3) edge array is never
     # materialized; only the faces intersecting each latitude are built, so peak
     # memory scales with the candidate count (~1% of n_face) instead of n_face.
+    n_nodes_per_face = uxgrid.n_nodes_per_face.values
     face_node_connectivity = uxgrid.face_node_connectivity.values
     n_max_face_edges = uxgrid.n_max_face_nodes
     node_x = uxgrid.node_x.values
     node_y = uxgrid.node_y.values
     node_z = uxgrid.node_z.values
-
     bounds = uxgrid.bounds.values
 
-    for i, lat in enumerate(latitudes):
-        face_indices = uxda.uxgrid.get_faces_at_constant_latitude(lat)
+    row_faces = []
+    row_weights = []
+    counts = np.zeros(n_lat, dtype=np.int64)
+    valid = np.zeros(n_lat, dtype=bool)
 
-        idx = [slice(None)] * result.ndim
-        idx[face_axis] = i
+    for i, lat in enumerate(latitudes):
+        face_indices = uxgrid.get_faces_at_constant_latitude(lat)
 
         if face_indices.size == 0:
             # No intersecting faces for this latitude
@@ -84,20 +117,78 @@ def _compute_non_conservative_zonal_mean(uxda, latitudes, use_robust_weights=Fal
             w = _zonal_face_weights(fe, b, nn, z)
 
         total = w.sum()
-
         if total == 0.0 or not np.isfinite(total):
-            # If weights collapse to zero, keep the pre-filled NaNs
+            # Degenerate weights: leave the row empty so the result is NaN
             continue
 
-        data_slice = uxda.isel(n_face=face_indices, ignore_grid=True).data
-        w_shape = [1] * data_slice.ndim
-        w_shape[face_axis] = w.size
-        w_reshaped = w.reshape(w_shape)
-        weighted = (data_slice * w_reshaped).sum(axis=face_axis) / total
+        row_faces.append(face_indices)
+        row_weights.append(w)
+        counts[i] = face_indices.size
+        valid[i] = True
 
-        result[tuple(idx)] = weighted
+    indptr = np.zeros(n_lat + 1, dtype=np.int64)
+    np.cumsum(counts, out=indptr[1:])
+    if row_faces:
+        indices = np.concatenate(row_faces)
+        weights = np.concatenate(row_weights)
+    else:
+        indices = np.empty(0, dtype=np.int64)
+        weights = np.empty(0, dtype=np.float64)
 
-    return result
+    operator = sparse.csr_array(
+        (weights, indices, indptr), shape=(n_lat, uxgrid.n_face)
+    )
+    return operator, valid
+
+
+def _apply_face_operator(uxda, operator, valid, out_dim, out_dtype):
+    """Apply a sparse ``(n_out, n_face)`` operator to ``uxda`` along ``n_face``.
+
+    A single ``apply_ufunc`` call, so a dask-backed input gets a fixed number
+    of graph layers however many rows the operator has. ``n_face`` is the
+    contracted axis and is kept in one chunk; the other dims (e.g. ``time``,
+    ``lev``) keep their chunks and are the parallel axes.
+
+    Parameters
+    ----------
+    uxda : UxDataArray
+    operator : scipy.sparse.csr_array, shape (n_out, n_face)
+    valid : numpy.ndarray of bool, shape (n_out,)
+        Rows to keep; the result is NaN where this is False.
+    out_dim : str
+        Name of the output dimension that replaces ``n_face``.
+    out_dtype : numpy.dtype
+
+    Returns
+    -------
+    result : numpy.ndarray or dask.array.Array
+        ``uxda``'s data with ``n_face`` replaced, in place, by ``out_dim``.
+    """
+    variable = uxda.variable
+    if variable.chunks is not None:
+        variable = variable.chunk({"n_face": -1})
+
+    result = xr.apply_ufunc(
+        _apply_operator_kernel,
+        variable,
+        input_core_dims=[["n_face"]],
+        output_core_dims=[[out_dim]],
+        kwargs={"operator": operator, "valid": valid, "out_dtype": out_dtype},
+        dask="parallelized",
+        output_dtypes=[out_dtype],
+        dask_gufunc_kwargs={"output_sizes": {out_dim: operator.shape[0]}},
+    )
+
+    dims = [out_dim if dim == "n_face" else dim for dim in uxda.dims]
+    return result.transpose(*dims).data
+
+
+def _apply_operator_kernel(values, operator, valid, out_dtype):
+    """Apply ``operator`` along the trailing axis of ``values`` (one block)."""
+    flat = values.reshape(-1, values.shape[-1])
+    out = np.asarray((operator @ flat.T).T, dtype=out_dtype)
+    out[:, ~valid] = np.nan
+    return out.reshape(values.shape[:-1] + (operator.shape[0],))
 
 
 @njit(cache=True)
