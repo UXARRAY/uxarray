@@ -127,6 +127,36 @@ def test_read_esmf_1d_element_conn(gridpath, tmp_path):
     np.testing.assert_array_equal(grid_1d.n_nodes_per_face.values, counts)
     np.testing.assert_array_equal(grid_1d.node_lon.values, grid_2d.node_lon.values)
 
+def _write_esmf_1d(path, element_conn, num_element_conn, **conn_attrs):
+    node = np.array([[0, 0], [10, 0], [10, 10], [0, 10], [20, 0], [30, 0], [25, 10]], float)
+    xr.Dataset({
+        "nodeCoords": (("nodeCount", "coordDim"), node, {"units": "degrees"}),
+        "elementConn": ("connectionCount", np.array(element_conn, "i4"), conn_attrs),
+        "numElementConn": ("elementCount", np.array(num_element_conn, "i4")),
+    }).to_netcdf(path)
+    return path
+
+
+def test_read_esmf_float_start_index(tmp_path):
+    """A double `start_index` (e.g. `0.`) still gives integer connectivity."""
+    path = _write_esmf_1d(tmp_path / "f.nc", [0, 1, 2, 3, 4, 5, 6], [4, 3], start_index=0.0)
+    uxgrid = ux.open_grid(path)
+    assert uxgrid.face_node_connectivity.dtype.kind == "i"
+    np.testing.assert_array_equal(
+        uxgrid.face_node_connectivity.values,
+        [[0, 1, 2, 3], [4, 5, 6, INT_FILL_VALUE]],
+    )
+
+
+def test_read_esmf_polygon_break_raises(tmp_path):
+    """A multi-polygon element must not be read as indices counted from the end."""
+    path = _write_esmf_1d(
+        tmp_path / "b.nc", [0, 1, 2, 3, 4, 5, -8, 4, 5, 6], [4, 6],
+        start_index=0, polygon_break_value=-8,
+    )
+    with pytest.raises(NotImplementedError, match="polygon_break_value"):
+        ux.open_grid(path)
+
 def test_esmf_round_trip_consistency(gridpath):
     """Test round-trip serialization of grid objects through ESMF xarray format.
 

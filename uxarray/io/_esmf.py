@@ -89,12 +89,20 @@ def _read_esmf(in_ds):
     )
 
     if "start_index" in in_ds["elementConn"].attrs:
-        start_index = in_ds["elementConn"].start_index
+        # may be stored as a double, e.g. "start_index = 0."
+        start_index = int(in_ds["elementConn"].start_index)
     else:
         # assume start index is 1 if one is not provided
         start_index = 1
 
     element_conn = in_ds["elementConn"]
+    break_value = element_conn.attrs.get("polygon_break_value")
+    if break_value is not None and bool((element_conn == break_value).any()):
+        # a negative break value would otherwise index from the end of the nodes
+        raise NotImplementedError(
+            "ESMF elements made of several polygons ('polygon_break_value') "
+            "are not supported."
+        )
     if element_conn.ndim == 1:
         element_conn = _ragged_to_padded(element_conn, n_nodes_per_face)
     face_dim, node_dim = element_conn.dims
