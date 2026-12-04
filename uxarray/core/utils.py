@@ -99,9 +99,12 @@ def _get_grid(
                     chunks[source_dim] = requested_chunks[ugrid_dim]
         return grid_filename_or_obj, chunks
 
-    grid_kwargs["data_chunks"] = chunks
-    grid_kwargs["chunk_grid"] = chunk_grid
-    grid_kwargs["return_chunks"] = True
+    chunks_kwargs = {
+        "chunks": chunks,
+        "chunk_grid": chunk_grid,
+        "return_chunks": True,
+    }
+    grid_kwargs = {**grid_kwargs, **chunks_kwargs}
 
     # Create a Grid
     try:

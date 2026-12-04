@@ -424,6 +424,145 @@ def test_open_grid(gridpath, mesh_constants):
 
     nt.assert_almost_equal(uxgrid.calculate_total_face_area(), mesh_constants['MESH30_AREA'], decimal=3)
 
+
+def test_open_grid_raises_when_file_not_found():
+    """open_grid() must raise FileNotFoundError for nonexistent files
+    (not a pyogrio.errors.DataSourceError)
+    """
+    for ext in ["", ".nc", ".ug", ".shp", ".SHP", ".geojson", ".GEOJSON"]:
+        filepath = f"nonexistent_file{ext}"
+        assert not os.path.exists(filepath)
+        with pytest.raises(FileNotFoundError, match=r"No such file or directory"):
+            ux.open_grid(filepath)
+
+
+def test_open_grid_geopandas(gridpath):
+    """Calling open_grid with a geopandas file must not crash (see #1754),
+    and should be equivalent to Grid.from_file(..., backend="geopandas").
+    Additionally, passing other kwargs along with a geopandas file should raise TypeError.
+    """
+    path = gridpath("shp", "cb_2018_us_nation_20m", "cb_2018_us_nation_20m.shp")
+    uxgridA = ux.open_grid(path)
+    uxgridB = ux.Grid.from_file(path, backend="geopandas")
+    assert uxgridA == uxgridB
+
+    ## passing kwargs -- special cases which do not crash:
+    # (merge_coincident_nodes is silently ignored for geopandas files)
+    for val in [True, False, None, "a completely unexpected value"]:
+        grid = ux.open_grid(path, merge_coincident_nodes=val)
+        assert grid == uxgridA
+    # (chunks must be ignored whenever chunk_grid=False)
+    chunk_vals = [{}, "auto", -1, {"n_face": 10}]
+    for val in chunk_vals + [None]:
+        grid = ux.open_grid(path, chunks=val, chunk_grid=False)
+        assert grid == uxgridA
+
+    ## passing kwargs -- other cases should crash:
+    for val in chunk_vals:
+        with pytest.raises(TypeError, match=r"geopandas .+ got unexpected keyword argument"):
+            ux.open_grid(path, chunks=val)
+    with pytest.raises(TypeError, match=r"geopandas .+ got unexpected keyword argument"):
+        ux.open_grid(path, cache=False)
+
+
+def test_open_grid_geopandas_uppercase_extension(gridpath, tmp_path):
+    """Shapefiles with uppercase extensions (e.g. from older GIS tools) must
+    also be dispatched to geopandas, rather than failing in xarray as in #1754.
+    """
+    src_dir = Path(gridpath("shp", "cb_2018_us_nation_20m", "cb_2018_us_nation_20m.shp")).parent
+    # A shapefile is several sidecar files; rename all of them to uppercase.
+    for ext in (".shp", ".shx", ".dbf", ".prj", ".cpg"):
+        src = src_dir / f"cb_2018_us_nation_20m{ext}"
+        (tmp_path / f"CB_2018_US_NATION_20M{ext.upper()}").write_bytes(src.read_bytes())
+    upper_path = tmp_path / "CB_2018_US_NATION_20M.SHP"
+
+    uxgrid = ux.open_grid(upper_path)
+    assert uxgrid == ux.Grid.from_file(str(src_dir / "cb_2018_us_nation_20m.shp"))
+    assert uxgrid.source_grid_spec == "Shapefile"
+
+
+def test_open_dataset_geopandas(gridpath, tmp_path):
+    """Calling open_dataset with a geopandas file must not crash (see #1754),
+    unless chunking or passing unsupported kwargs.
+    """
+    # No easy-to-access geopandas meshfile with data, so making a simple example here:
+    grid_path = gridpath("shp", "cb_2018_us_nation_20m", "cb_2018_us_nation_20m.shp")
+    data_path = tmp_path / "data.nc"
+    grid = ux.open_grid(grid_path)
+    data = xr.Dataset({"simple_arange": ("n_face", np.arange(grid.n_face))})
+    data.to_netcdf(data_path)
+
+    uxdsA = ux.open_dataset(grid_path, data_path)
+    assert np.all(uxdsA["simple_arange"] == np.arange(grid.n_face))
+
+    ## passing kwargs checks:
+    # merge_coincident_nodes is silently ignored for geopandas files
+    for val in [True, False, None, "a completely unexpected value"]:
+        ds = ux.open_dataset(grid_path, data_path, grid_kwargs={"merge_coincident_nodes": val})
+        assert ds.equals(uxdsA)
+    # chunks must be ignored whenever chunk_grid=False
+    chunk_vals = [{}, "auto", -1, {"n_face": 10}]
+    for val in chunk_vals + [None]:
+        ds = ux.open_dataset(grid_path, data_path, chunks=val, chunk_grid=False)
+        assert ds.equals(uxdsA)
+    # passing non-ignored chunks must cause crash
+    for val in chunk_vals:
+        with pytest.raises(TypeError, match=r"geopandas .+ got unexpected keyword argument"):
+            ux.open_dataset(grid_path, data_path, chunks=val)
+    # a kwarg like `cache` is used by xr.open_dataset() but
+    # not passed to open_grid() by default, so it should not cause crash here
+    ux.open_dataset(grid_path, data_path, cache=False)
+    # but it should cause crash if passed via grid_kwargs
+    with pytest.raises(TypeError, match=r"geopandas .+ got unexpected keyword argument"):
+        ux.open_dataset(grid_path, data_path, cache=False, grid_kwargs={"cache": False})
+
+
+def test_open_dataset_chunk_grid_false(tmp_path):
+    """When chunk_grid=False but chunks are provided, ensure the data still gets chunked.
+    Includes regression tests for issues temporarily introduced while working on PR #1904.
+    """
+    # geopandas grid (no chunking support for the grid itself)
+    grid_path = TEST_MESHFILES / "shp" / "cb_2018_us_nation_20m" / "cb_2018_us_nation_20m.shp"
+    # No easy-to-access geopandas meshfile with data, so making a simple example here:
+    data_path = tmp_path / "data.nc"
+    grid = ux.open_grid(grid_path)
+    data = xr.Dataset({"simple_arange": ("n_face", np.arange(grid.n_face))})
+    data.to_netcdf(data_path)
+    dsA = ux.open_dataset(grid_path, data_path, chunks={"n_face": 20}, chunk_grid=False)
+    assert dsA.chunks["n_face"] == (20, 20, 20, 20, 2)
+    assert dict(dsA.uxgrid._ds.chunks) == {}
+    # Must still have same result if passing the grid object instead of the path
+    dsB = ux.open_dataset(grid, data_path, chunks={"n_face": 20}, chunk_grid=False)
+    assert dsB.chunks["n_face"] == (20, 20, 20, 20, 2)
+    assert dict(dsB.uxgrid._ds.chunks) == {}
+    dsC = ux.open_dataset(grid_path, data_path, chunks=-1, chunk_grid=False)
+    assert dsC.chunks["n_face"] == (82,)
+    assert dict(dsC.uxgrid._ds.chunks) == {}
+
+    # outCSne30: grid face dim is nMesh2_face, data face dim is ncol.
+    grid_path = ux.tutorial.file_path("outCSne30-vortex", "grid")
+    data_path = ux.tutorial.file_path("outCSne30-vortex", "data")
+    grid = ux.open_grid(grid_path)
+    dsA = ux.open_dataset(grid_path, data_path, chunks={"ncol": 2000}, chunk_grid=False)
+    assert dsA.chunks["n_face"] == (2000, 2000, 1400)
+    assert dict(dsA.uxgrid._ds.chunks) == {}
+    dsB = ux.open_dataset(grid, data_path, chunks={"ncol": 2000}, chunk_grid=False)
+    assert dsB.chunks["n_face"] == (2000, 2000, 1400)
+    assert dict(dsB.uxgrid._ds.chunks) == {}
+
+    # MPAS: grid and data share the face dim nCells, so the UGRID name
+    # n_face must be translated to nCells for the data too.
+    grid_path = TEST_MESHFILES / "mpas" / "QU" / "480" / "grid.nc"
+    data_path = TEST_MESHFILES / "mpas" / "QU" / "480" / "data.nc"
+    grid = ux.open_grid(grid_path)
+    dsA = ux.open_dataset(grid_path, data_path, chunks={"n_face": 500}, chunk_grid=False)
+    assert dsA.chunks["n_face"] == (500, 500, 500, 291)
+    assert dict(dsA.uxgrid._ds.chunks) == {}
+    dsB = ux.open_dataset(grid, data_path, chunks={"n_face": 500}, chunk_grid=False)
+    assert dsB.chunks["n_face"] == (500, 500, 500, 291)
+    assert dict(dsB.uxgrid._ds.chunks) == {}
+
+
 def test_copy_dataset(gridpath, datasetpath):
     """Loads a single dataset with its grid topology file using uxarray's
     open_dataset call and make a copy of the object."""
