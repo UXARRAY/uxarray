@@ -105,6 +105,9 @@ def test_angular_units_are_accepted_and_radians_converted(units, chunks, tmp_pat
     grid = ux.open_grid(path, chunks=chunks)
     np.testing.assert_allclose(grid.node_lon.values, expected)
     np.testing.assert_allclose(grid.node_lat.values, ds.y.values if units not in ("radians", "rad") else np.rad2deg(ds.y.values))
+    if units in ("radians", "rad"):
+        assert grid.node_lon.attrs["units"] == "degrees_east"
+        assert grid.node_lat.attrs["units"] == "degrees_north"
     if chunks is not None:
         assert grid.node_lon.chunks is not None
 
@@ -183,4 +186,5 @@ def test_radian_face_and_edge_coordinates_converted(tmp_path, chunks):
     np.testing.assert_allclose(grid.face_lon.values, [45.0])
     np.testing.assert_allclose(grid.face_lat.values, [90.0])
     np.testing.assert_allclose(grid.edge_lat.values, [90.0] * 3)
-    assert grid.face_lat.attrs["units"] == grid.edge_lon.attrs["units"] == "degrees"
+    assert grid.face_lon.attrs["units"] == grid.edge_lon.attrs["units"] == "degrees_east"
+    assert grid.face_lat.attrs["units"] == grid.edge_lat.attrs["units"] == "degrees_north"

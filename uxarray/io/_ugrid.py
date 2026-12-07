@@ -83,10 +83,10 @@ def _read_ugrid(ds):
                 projected_dict[name] = f"{name}_projected"
         if lon_name is None:
             continue
-        for name in (lon_name, lat_name):
+        for name, units in ((lon_name, "degrees_east"), (lat_name, "degrees_north")):
             if _units(ds[name].attrs) in _RADIAN_UNITS:
                 ds[name] = np.rad2deg(ds[name]).assign_attrs(
-                    {**ds[name].attrs, "units": "degrees"}
+                    {**ds[name].attrs, "units": units}
                 )
         coord_dict[lon_name] = f"{location}_lon"
         coord_dict[lat_name] = f"{location}_lat"
