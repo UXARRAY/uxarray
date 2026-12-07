@@ -1581,11 +1581,12 @@ class TestCalculusUnits:
 
     def test_units_whitespace_is_stripped(self, uxds):
         q = uxds["gaussian"].assign_attrs(units="  K s-1 ")
+        assert q.uxgrid.sphere_radius != 1.0
         assert q.gradient()["zonal_gradient"].attrs["units"] == "K s-1/m"
         assert q.gradient(scale_by_radius=False)["zonal_gradient"].attrs["units"] == "K s-1/rad"
 
         q = uxds["gaussian"].assign_attrs(units="  m/s \n")
-        assert q.gradient()["zonal_gradient"].attrs["units"] == "(m/s)/m"
+        assert q.gradient()["meridional_gradient"].attrs["units"] == "(m/s)/m"
 
     def test_radius_one_gives_per_radian_units(self, uxds):
         uxds.uxgrid.sphere_radius = 1.0
