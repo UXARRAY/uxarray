@@ -4,6 +4,7 @@ import pytest
 import xarray as xr
 import numpy as np
 from uxarray.constants import ERROR_TOLERANCE, INT_FILL_VALUE
+from uxarray.errors import GridInvalidError
 
 
 def test_read_esmf(gridpath):
@@ -155,6 +156,32 @@ def test_read_esmf_polygon_break_raises(tmp_path):
         start_index=0, polygon_break_value=-8,
     )
     with pytest.raises(NotImplementedError, match="polygon_break_value"):
+        ux.open_grid(path)
+
+def test_read_esmf_polygon_break_in_padding_is_ignored(tmp_path):
+    """A break value that only appears as padding is not a multi-polygon element."""
+    node = np.array([[0, 0], [10, 0], [10, 10], [0, 10], [20, 0], [30, 0], [25, 10]], float)
+    conn = np.array([[1, 2, 3, 4], [5, 6, 7, -1]], "i4")
+    path = tmp_path / "pad.nc"
+    xr.Dataset({
+        "nodeCoords": (("nodeCount", "coordDim"), node, {"units": "degrees"}),
+        "elementConn": (("elementCount", "maxNodePElement"), conn,
+                        {"start_index": 1, "polygon_break_value": -1}),
+        "numElementConn": ("elementCount", np.array([4, 3], "i4")),
+    }).to_netcdf(path)
+    np.testing.assert_array_equal(
+        ux.open_grid(path).face_node_connectivity.values,
+        [[0, 1, 2, 3], [4, 5, 6, INT_FILL_VALUE]],
+    )
+
+
+@pytest.mark.parametrize("bad", [-2, 7])
+def test_read_esmf_out_of_range_index_raises(tmp_path, bad):
+    """Indices outside the node range are rejected instead of wrapping around."""
+    path = _write_esmf_1d(
+        tmp_path / "r.nc", [0, 1, 2, 3, 4, 5, bad], [4, 3], start_index=0
+    )
+    with pytest.raises(GridInvalidError, match="outside"):
         ux.open_grid(path)
 
 def test_esmf_round_trip_consistency(gridpath):

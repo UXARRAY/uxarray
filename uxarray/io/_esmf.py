@@ -96,13 +96,6 @@ def _read_esmf(in_ds):
         start_index = 1
 
     element_conn = in_ds["elementConn"]
-    break_value = element_conn.attrs.get("polygon_break_value")
-    if break_value is not None and bool((element_conn == break_value).any()):
-        # a negative break value would otherwise index from the end of the nodes
-        raise NotImplementedError(
-            "ESMF elements made of several polygons ('polygon_break_value') "
-            "are not supported."
-        )
     if element_conn.ndim == 1:
         element_conn = _ragged_to_padded(element_conn, n_nodes_per_face)
     face_dim, node_dim = element_conn.dims
@@ -125,7 +118,28 @@ def _read_esmf(in_ds):
     if sentinel is not None:
         fill_mask = fill_mask | (element_conn == sentinel)
 
+    break_value = element_conn.attrs.get("polygon_break_value")
+    if break_value is not None and bool(
+        ((element_conn == break_value) & ~fill_mask).any()
+    ):
+        raise NotImplementedError(
+            "ESMF elements made of several polygons ('polygon_break_value') "
+            "are not supported."
+        )
+
     face_node_connectivity = element_conn.fillna(0).astype(INT_DTYPE) - start_index
+
+    # a negative index would silently count from the end of the nodes
+    n_node = in_ds.sizes["nodeCount"]
+    out_of_range = ~fill_mask & (
+        (face_node_connectivity < 0) | (face_node_connectivity >= n_node)
+    )
+    if bool(out_of_range.any()):
+        raise GridInvalidError(
+            f"'elementConn' has node indices outside [{start_index}, "
+            f"{n_node + start_index - 1}] (start_index={start_index})."
+        )
+
     face_node_connectivity = xr.where(fill_mask, INT_FILL_VALUE, face_node_connectivity)
 
     out_ds["face_node_connectivity"] = xr.DataArray(
