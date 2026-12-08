@@ -67,11 +67,14 @@ jobs:
               current.lines.push(line);
             }
             sections.push(current);
-            const visible = kind => sections
+            // The <summary> already names the collapsed section, so drop its
+            // own heading line there.
+            const visible = (kind, withHeading = true) => sections
               .filter(section => section.kind === kind)
-              .map(section => section.lines.join('\n').trim())
+              .map(section => section.lines
+                .slice(withHeading ? 0 : 1).join('\n').trim())
               .filter(Boolean);
-            const unchanged = visible('unchanged');
+            const unchanged = visible('unchanged', false);
             const parts = [
               '## ASV Benchmarking',
               ...visible('worse'),
