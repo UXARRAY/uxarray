@@ -24,6 +24,8 @@ concurrency:
 jobs:
   min-deps:
     name: min-deps
+    # Forks inherit the cron; skip it there but keep PRs and manual runs.
+    if: github.repository == 'UXARRAY/uxarray' || github.event_name != 'schedule'
     runs-on: ubuntu-latest
     continue-on-error: true
     env:
@@ -143,7 +145,12 @@ jobs:
   report-failed:
     name: report-failed
     needs: [min-deps, failure-issue]
-    if: ${{ always() && needs.min-deps.outputs.testresults != 'success' }}
+    # A skipped min-deps (fork cron) has no test results, which would read as a
+    # failure here.
+    if: |
+      always()
+      && needs.min-deps.result != 'skipped'
+      && needs.min-deps.outputs.testresults != 'success'
     runs-on: ubuntu-latest
     steps:
       - name: make sure to report a failed workflow

@@ -6,6 +6,11 @@ name: ASV Benchmarking (Comment)
 # run came from a fork PR (where the token is read-only). It only downloads a
 # results artifact and posts text -- it never checks out or executes PR/fork
 # code, which keeps the write token safe. Fixes #1547.
+#
+# The artifact itself is untrusted: a pull_request run uses the PR's own copy of
+# the benchmark workflow, so a PR can upload anything under that name. Its text
+# is only ever posted on that PR; which PR to post on comes from the triggering
+# run's event data, never from the artifact.
 
 on:
   workflow_run:
@@ -21,7 +26,10 @@ jobs:
   comment:
     name: Post benchmark comment
     runs-on: ubuntu-latest
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    # Manual (workflow_dispatch) benchmark runs have no PR to comment on.
+    if: |
+      github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'pull_request'
     steps:
       - name: Download benchmark results artifact
         uses: actions/download-artifact@v8
@@ -37,13 +45,27 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const fs = require('fs');
+            const { owner, repo } = context.repo;
 
-            // PR number and results were saved by the benchmark workflow.
-            const issue_number = parseInt(
-              fs.readFileSync('asv-results/pr_number.txt', 'utf8').trim(), 10);
+            // workflow_run.pull_requests is empty for fork PRs, so find the PR
+            // by the run's head branch and pin it to the run's head commit.
+            const run = context.payload.workflow_run;
+            const { data: candidates } = await github.rest.pulls.list({
+              owner,
+              repo,
+              state: 'open',
+              head: `${run.head_repository.owner.login}:${run.head_branch}`,
+            });
+            const pr = candidates.find(p => p.head.sha === run.head_sha);
+            if (!pr) {
+              core.notice(`No open PR has head ${run.head_sha} (closed, or `
+                + 'pushed to since this run); not commenting.');
+              return;
+            }
+            const issue_number = pr.number;
+
             const compareResults = fs.readFileSync(
               'asv-results/asv_compare_results.txt', 'utf8');
-            const { owner, repo } = context.repo;
 
             // ASV --split emits one heading and table per nonempty category.
             // Keep unfamiliar output visible rather than silently dropping it.

@@ -8,6 +8,8 @@ on:
 
 jobs:
   benchmark:
+    # Benchmarks UXARRAY/uxarray main and needs its secrets to commit results.
+    if: github.repository == 'UXARRAY/uxarray'
     runs-on: ubuntu-latest
     # Otherwise only the 6h platform cap stops a runaway range build.
     timeout-minutes: 180
