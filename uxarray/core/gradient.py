@@ -59,9 +59,11 @@ def _check_face_on_boundary(
     for node_idx in face_node_connectivity[face_idx]:
         if node_idx != INT_FILL_VALUE:
             for edge_idx in node_edge_connectivity[node_idx]:
-                if edge_idx != INT_FILL_VALUE:
-                    if INT_FILL_VALUE in edge_face_connectivity[edge_idx]:
-                        bool_bdy = True
+                if (
+                    edge_idx != INT_FILL_VALUE
+                    and INT_FILL_VALUE in edge_face_connectivity[edge_idx]
+                ):
+                    bool_bdy = True
     return bool_bdy
 
 
@@ -231,12 +233,12 @@ def _compute_gradient(
                 stacklevel=2,
             )
 
-    base_units = str(data.attrs.get("units", "1"))
+    base_units = str(data.attrs.get("units", "1")).strip()
     if "/" in base_units:  # put in (), e.g. (m/s)/m, not m/s/m.
         base_units = f"({base_units})"
-    if base_units.strip() == "":
+    if base_units == "":
         base_units = "1"  # --> e.g., want result like "1/m", not "/m" or "  /m"
-    was_scaled = scale_by_radius and has_sphere_radius
+    was_scaled = scale_by_radius and has_sphere_radius and uxgrid.sphere_radius != 1.0
     denom_units = "m" if was_scaled else "rad"
     grad_units = f"{base_units}/{denom_units}"
 

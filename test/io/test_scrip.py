@@ -214,6 +214,40 @@ def test_scrip_dask_lazy_dedup_matches_eager_radians(gridpath):
     )
 
 
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        {"grid_size": 7},  # many tiny partitions
+        {"grid_size": 10**6},  # one partition, larger than the grid
+        "auto",  # what a caller (and the docstring) would reach for
+        -1,
+    ],
+    ids=["tiny_chunks", "single_chunk", "auto", "minus_one"],
+)
+def test_scrip_dask_and_eager_dedup_assign_identical_node_ids(gridpath, chunks):
+    """The SCRIP reader's eager and dask dedup paths number nodes identically.
+    (Uses ``merge_coincident_nodes=False`` intentionally, to isolate the reader's own dedup.
+    Using True would instead also check the default dedup applied to all grids; this is
+    tested elsewhere, see: ``test_scrip_dask_and_eager_grids_match_with_default_settings``.)
+    """
+    grid_file = gridpath("scrip", "outCSne8", "outCSne8.nc")
+    grid_eager = ux.open_grid(grid_file, merge_coincident_nodes=False)
+    grid_lazy = ux.open_grid(grid_file, chunks=chunks, merge_coincident_nodes=False)
+    assert isinstance(grid_lazy._ds["face_node_connectivity"].data, da.Array), (
+        f"chunks={chunks!r} did not produce a dask-backed connectivity, so this "
+        "test would silently compare the eager path against itself"
+    )
+    assert grid_lazy == grid_eager
+
+
+def test_scrip_dask_and_eager_grids_match_with_default_settings(gridpath):
+    """Opening a SCRIP grid with or without ``chunks=`` gives the same grid.
+    Regression test for #1905.
+    """
+    grid_file = gridpath("scrip", "outCSne8", "outCSne8.nc")
+    assert ux.open_grid(grid_file) == ux.open_grid(grid_file, chunks=-1)
+
+
 def test_lookup_node_ids_preserves_input_order():
     """``_lookup_node_ids`` must return ids positionally aligned with its
     inputs, and must find every corner.
@@ -495,3 +529,22 @@ def test_read_legacy_nan_padded_scrip(tmp_path, chunks):
     assert conn[1, 3] == INT_FILL_VALUE
     assert ((conn >= 0) | (conn == INT_FILL_VALUE)).all()
     nt.assert_array_equal(grid.n_nodes_per_face.values, [4, 3])
+
+
+def test_scrip_load_is_deterministic():
+    """Ensure loading the same SCRIP grid file repeatedly does not change results.
+    Regression test for issue #1738.
+    """
+    examples = ["scrip-ne30pg2", "scrip-outCSne8"]
+    n_faces = [21600, 384]
+    for config in ({}, {"dataframe.shuffle.method": "disk"}):
+        # "disk" can be more prone to nondeterminism than dask's default.
+        with dask.config.set(config):
+            for example, n_face in zip(examples, n_faces):
+                for kw in (dict(), dict(chunks="auto"), dict(chunks={"grid_size": n_face // 4})):
+                    # load 3 times instead of 2, to drastically reduce the odds of
+                    # non-deterministic results which "just happen" to align.
+                    gridA = ux.tutorial.open_grid(example, **kw)
+                    gridB = ux.tutorial.open_grid(example, **kw)
+                    gridC = ux.tutorial.open_grid(example, **kw)
+                    assert gridA == gridB == gridC
