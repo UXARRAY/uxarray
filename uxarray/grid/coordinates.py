@@ -328,55 +328,6 @@ def _construct_face_centroids(node_x, node_y, node_z, face_nodes, n_nodes_per_fa
 
 
 @njit(cache=True)
-def _welzl_recursive(points, boundary, R):
-    """Recursive helper function for Welzl's algorithm to find the smallest
-    enclosing circle.
-
-    Parameters
-    ----------
-    points : numpy.ndarray
-        The set of points to consider.
-    boundary : numpy.ndarray
-        The current boundary points of the minimal enclosing circle.
-    R : tuple
-        The current minimal enclosing circle.
-
-    Returns
-    -------
-    tuple
-        The smallest enclosing circle as a tuple of center and radius.
-    """
-    # Base case: no points or boundary has 3 points
-    if len(points) == 0 or len(boundary) == 3:
-        # Construct the minimal circle based on the number of boundary points
-        if len(boundary) == 0:
-            # Return a default circle if no boundary points are available
-            return ((0.0, 0.0), 0.0)
-        elif len(boundary) == 1:
-            return _circle_from_two_points(boundary[0], boundary[0])
-        elif len(boundary) == 2:
-            return _circle_from_two_points(boundary[0], boundary[1])
-        elif len(boundary) == 3:
-            return _circle_from_three_points(boundary[0], boundary[1], boundary[2])
-
-    p = points[-1]
-    temp_points = points[:-1]
-    circle = _welzl_recursive(temp_points, boundary, R)
-
-    # Check if the chosen point is inside the current circle
-    if circle and _is_inside_circle(circle, p):
-        return circle
-    # If not, the point must be on the boundary of the minimal enclosing circle
-    else:
-        new_boundary = np.empty(
-            (boundary.shape[0] + 1, boundary.shape[1]), dtype=boundary.dtype
-        )
-        new_boundary[:-1] = boundary
-        new_boundary[-1] = p
-        return _welzl_recursive(temp_points, new_boundary, R)
-
-
-@njit(cache=True)
 def _smallest_enclosing_circle(points):
     """Find the smallest circle that encloses all given points on a unit sphere
     using Welzl's algorithm.
@@ -391,10 +342,45 @@ def _smallest_enclosing_circle(points):
     tuple
         The smallest enclosing circle as a tuple of center and radius.
     """
-    np.random.shuffle(
-        points
-    )  # Randomize the input to increase the chance of an optimal solution
-    return _welzl_recursive(points, np.empty((0, 2)), None)
+    # If 0 points, return a default circle
+    if len(points) == 0:
+        return ((0.0, 0.0), 0.0)
+
+    # Randomize input to increase the chance of quickly finding the optimal solution.
+    # (The optimal solution will be found eventually even without the shuffle,
+    # but shuffling make O(n) scaling much more likely than the worst-case O(n^3).)
+    np.random.shuffle(points)
+
+    # The goal is to find the smallest circle that encloses all points;
+    # such a circle is defined by at most 3 points on its boundary.
+    # The key insight from Welzl is:
+    # if point n+1 is outside the minimal circle containing 0..n, then
+    # it must be on the boundary of the minimal circle containing 0..n+1.
+
+    # Circles are built from float64 copies of the boundary points, while
+    # inside-checks use points in their input dtype (e.g. float32).
+
+    # starting guess: radius 0 circle (just the first point):
+    circle = ((np.float64(points[0][0]), np.float64(points[0][1])), 0.0)
+    for i in range(1, len(points)):
+        if _is_inside_circle(circle, points[i]):
+            continue
+        # else, i must be on the boundary of the minimal circle containing 0..i
+        pi = (np.float64(points[i][0]), np.float64(points[i][1]))
+        circle = (pi, 0.0)
+        for j in range(i):
+            if _is_inside_circle(circle, points[j]):
+                continue
+            # else, i and j must both be on boundary of min circle containing 0..i
+            pj = (np.float64(points[j][0]), np.float64(points[j][1]))
+            circle = _circle_from_two_points(pi, pj)
+            for k in range(j):
+                if _is_inside_circle(circle, points[k]):
+                    continue
+                # else, i and j and k must all be on boundary of min circle containing 0..i
+                pk = (np.float64(points[k][0]), np.float64(points[k][1]))
+                circle = _circle_from_three_points(pi, pj, pk)
+    return circle
 
 
 @njit(cache=True)
