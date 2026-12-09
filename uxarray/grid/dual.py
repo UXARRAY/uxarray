@@ -3,10 +3,10 @@ from numba import njit, prange
 
 from uxarray.constants import INT_DTYPE, INT_FILL_VALUE
 from uxarray.utils.numba_math import (
-    _numba_sub3,
     _numba_cross3,
     _numba_dot3,
     _numba_norm3,
+    _numba_sub3,
 )
 from uxarray.utils.parallel import parallel_njit
 
@@ -62,7 +62,7 @@ def construct_dual(grid, valid_node_indices=None):
     )
 
     # Construct and return the faces
-    new_node_face_connectivity = construct_faces(
+    new_node_face_connectivity = _construct_dual_faces(
         valid_node_indices,
         n_edges,
         dual_node_x,
@@ -79,7 +79,7 @@ def construct_dual(grid, valid_node_indices=None):
 
 
 @parallel_njit
-def construct_faces(
+def _construct_dual_faces(
     valid_node_indices,
     n_edges,
     dual_node_x,
@@ -224,7 +224,9 @@ def _order_nodes(
                 continue
 
             d_side = _numba_dot3(node_cross, node_diff)
-            d_dot_norm = _numba_dot3(node_zero, node_diff) / (node_zero_mag * node_diff_mag)
+            d_dot_norm = _numba_dot3(node_zero, node_diff) / (
+                node_zero_mag * node_diff_mag
+            )
 
             # Clamp to valid range for arccos to avoid numerical errors
             d_dot_norm = max(-1.0, min(1.0, d_dot_norm))
