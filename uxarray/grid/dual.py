@@ -2,6 +2,12 @@ import numpy as np
 from numba import njit, prange
 
 from uxarray.constants import INT_DTYPE, INT_FILL_VALUE
+from uxarray.utils.numba_math import (
+    _numba_sub3,
+    _numba_cross3,
+    _numba_dot3,
+    _numba_norm3,
+)
 from uxarray.utils.parallel import parallel_njit
 
 
@@ -133,15 +139,9 @@ def construct_faces(
         connected_faces = node_face_connectivity[i][0 : n_edges[i]]
 
         # Order the nodes using the angles so the faces have nodes in counter-clockwise sequence
-        node_central = np.array([node_x[i], node_y[i], node_z[i]])
+        node_central = (node_x[i], node_y[i], node_z[i])
         i0 = connected_faces[0]
-        node_0 = np.array(
-            [
-                dual_node_x[i0],
-                dual_node_y[i0],
-                dual_node_z[i0],
-            ]
-        )
+        node_0 = (dual_node_x[i0], dual_node_y[i0], dual_node_z[i0])
         # Works directly in the pre-allocated array, to avoid unnecessary copies
         _order_nodes(
             construct_node_face_connectivity[out_idx],
@@ -178,10 +178,10 @@ def _order_nodes(
         Should start with all values set to INT_FILL_VALUE.
     connected_faces: np.ndarray of shape (n_edges,)
         The face indices connected to the primal node (these become dual face nodes)
-    node_0: np.ndarray
-        Starting node
-    node_central: np.ndarray
-        Face center
+    node_0: iterable of length 3
+        Starting node x, y, z
+    node_central: iterable of length 3
+        Face center x, y, z
     n_edges: int
         Number of edges in the face
     dual_node_x: np.ndarray
@@ -195,14 +195,14 @@ def _order_nodes(
     if n_edges < 3:
         return  # keep result unchanged, i.e. full of just INT_FILL_VALUE
 
-    node_zero = node_0 - node_central
-    node_zero_mag = np.linalg.norm(node_zero)
+    node_zero = _numba_sub3(node_0, node_central)
+    node_zero_mag = _numba_norm3(node_zero)
 
     # Check for numerical stability
     if node_zero_mag < 1e-15:
         return  # keep result unchanged, i.e. full of just INT_FILL_VALUE
 
-    node_cross = np.cross(node_0, node_central)
+    node_cross = _numba_cross3(node_0, node_central)
 
     d_angles = np.zeros(n_edges, dtype=np.float64)
     d_angles[0] = 0.0
@@ -210,23 +210,21 @@ def _order_nodes(
         _cur_face_temp_idx = connected_faces[j]
 
         if _cur_face_temp_idx is not INT_FILL_VALUE:
-            sub = np.array(
-                [
-                    dual_node_x[_cur_face_temp_idx],
-                    dual_node_y[_cur_face_temp_idx],
-                    dual_node_z[_cur_face_temp_idx],
-                ]
+            sub = (
+                dual_node_x[_cur_face_temp_idx],
+                dual_node_y[_cur_face_temp_idx],
+                dual_node_z[_cur_face_temp_idx],
             )
-            node_diff = sub - node_central
-            node_diff_mag = np.linalg.norm(node_diff)
+            node_diff = _numba_sub3(sub, node_central)
+            node_diff_mag = _numba_norm3(node_diff)
 
             # Skip if node difference is too small (numerical stability)
             if node_diff_mag < 1e-15:
                 d_angles[j] = 0.0
                 continue
 
-            d_side = np.dot(node_cross, node_diff)
-            d_dot_norm = np.dot(node_zero, node_diff) / (node_zero_mag * node_diff_mag)
+            d_side = _numba_dot3(node_cross, node_diff)
+            d_dot_norm = _numba_dot3(node_zero, node_diff) / (node_zero_mag * node_diff_mag)
 
             # Clamp to valid range for arccos to avoid numerical errors
             d_dot_norm = max(-1.0, min(1.0, d_dot_norm))
