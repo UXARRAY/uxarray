@@ -67,7 +67,6 @@ def construct_dual(grid, valid_node_indices=None):
         node_y,
         node_z,
         construct_node_face_connectivity,
-        max_edges,
     )
 
     return new_node_face_connectivity
@@ -85,14 +84,13 @@ def construct_faces(
     node_y,
     node_z,
     construct_node_face_connectivity,
-    max_edges,
 ):
     """Construct the faces of the dual mesh based on a given
     node_face_connectivity.
 
     Parameters
     ----------
-    valid_node_indices: np.ndarray
+    valid_node_indices: np.ndarray of shape (n_valid,)
         Array of node indices with at least 3 connections in the primal mesh
     n_edges: np.ndarray
         Array of the number of edges for each node in the primal mesh
@@ -110,10 +108,8 @@ def construct_faces(
         y coordinates of nodes from the primal mesh
     node_z: np.ndarray
         z coordinates of nodes from the primal mesh
-    construct_node_face_connectivity: np.ndarray
+    construct_node_face_connectivity: np.ndarray of shape (n_valid, max_edges)
         Pre-allocated array to store the dual mesh connectivity
-    max_edges: int
-        The max number of edges in a face
 
 
     Returns
@@ -128,7 +124,7 @@ def construct_faces(
     represent the actual faces that each primal node connects to, which become
     the nodes of the dual mesh faces.
     """
-    n_valid = valid_node_indices.shape[0]
+    n_valid, max_edges = construct_node_face_connectivity.shape
 
     for out_idx in prange(n_valid):
         i = valid_node_indices[out_idx]
