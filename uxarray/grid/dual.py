@@ -124,68 +124,60 @@ def construct_faces(
     represent the actual faces that each primal node connects to, which become
     the nodes of the dual mesh faces.
     """
-    n_valid, max_edges = construct_node_face_connectivity.shape
+    n_valid = valid_node_indices.shape[0]
 
     for out_idx in prange(n_valid):
         i = valid_node_indices[out_idx]
 
-        # Construct temporary face to hold unordered face nodes
-        temp_face = np.array(
-            [INT_FILL_VALUE for _ in range(n_edges[i])], dtype=INT_DTYPE
-        )
-
         # Get the face indices this node connects to (these become dual face nodes)
         connected_faces = node_face_connectivity[i][0 : n_edges[i]]
 
-        # Connect the face centers around the node to make dual face
-        for index, node_idx in enumerate(connected_faces):
-            if node_idx != INT_FILL_VALUE:
-                temp_face[index] = node_idx
-
         # Order the nodes using the angles so the faces have nodes in counter-clockwise sequence
         node_central = np.array([node_x[i], node_y[i], node_z[i]])
+        i0 = connected_faces[0]
         node_0 = np.array(
             [
-                dual_node_x[temp_face[0]],
-                dual_node_y[temp_face[0]],
-                dual_node_z[temp_face[0]],
+                dual_node_x[i0],
+                dual_node_y[i0],
+                dual_node_z[i0],
             ]
         )
-
-        # Order the face nodes properly in a counter-clockwise fashion
-        if temp_face[0] != INT_FILL_VALUE:
-            _face = _order_nodes(
-                temp_face,
-                node_0,
-                node_central,
-                n_edges[i],
-                dual_node_x,
-                dual_node_y,
-                dual_node_z,
-                max_edges,
-            )
-            construct_node_face_connectivity[out_idx] = _face
+        # Works directly in the pre-allocated array, to avoid unnecessary copies
+        _order_nodes(
+            construct_node_face_connectivity[out_idx],
+            connected_faces,
+            node_0,
+            node_central,
+            n_edges[i],
+            dual_node_x,
+            dual_node_y,
+            dual_node_z,
+        )
 
     return construct_node_face_connectivity
 
 
 @njit(cache=True)
 def _order_nodes(
-    temp_face,
+    result,
+    connected_faces,
     node_0,
     node_central,
     n_edges,
     dual_node_x,
     dual_node_y,
     dual_node_z,
-    max_edges,
 ):
-    """Correctly order the nodes of each face in a counter-clockwise fashion.
+    """Correctly order the nodes of this face in a counter-clockwise fashion.
+    Result gets stored directly in the pre-allocated `result` array.
 
     Parameters
     ----------
-    temp_face: np.ndarray
-        Face holding unordered nodes
+    result: np.ndarray of shape (max_edges,)
+        Pre-allocated array to store the ordered face nodes.
+        Should start with all values set to INT_FILL_VALUE.
+    connected_faces: np.ndarray of shape (n_edges,)
+        The face indices connected to the primal node (these become dual face nodes)
     node_0: np.ndarray
         Starting node
     node_central: np.ndarray
@@ -198,33 +190,24 @@ def _order_nodes(
         y node coordinates for the dual mesh
     dual_node_z: np.ndarray
         z node coordinates for the dual mesh
-    max_edges: int
-        Max number of edges a face could have
-
-
-    Returns
-    --------
-    final_face : np.ndarray
-        The face in proper counter-clockwise order
     """
     # Add numerical stability check for degenerate cases
     if n_edges < 3:
-        return np.full(max_edges, INT_FILL_VALUE, dtype=INT_DTYPE)
+        return  # keep result unchanged, i.e. full of just INT_FILL_VALUE
 
     node_zero = node_0 - node_central
     node_zero_mag = np.linalg.norm(node_zero)
 
     # Check for numerical stability
     if node_zero_mag < 1e-15:
-        return np.full(max_edges, INT_FILL_VALUE, dtype=INT_DTYPE)
+        return  # keep result unchanged, i.e. full of just INT_FILL_VALUE
 
     node_cross = np.cross(node_0, node_central)
 
     d_angles = np.zeros(n_edges, dtype=np.float64)
     d_angles[0] = 0.0
-    final_face = np.array([INT_FILL_VALUE for _ in range(max_edges)], dtype=INT_DTYPE)
     for j in range(1, n_edges):
-        _cur_face_temp_idx = temp_face[j]
+        _cur_face_temp_idx = connected_faces[j]
 
         if _cur_face_temp_idx is not INT_FILL_VALUE:
             sub = np.array(
@@ -255,7 +238,7 @@ def _order_nodes(
 
     d_current_angle = 0.0
 
-    final_face[0] = temp_face[0]
+    result[0] = connected_faces[0]
     for j in range(1, n_edges):
         ix_next_node = -1
         d_next_angle = 2.0 * np.pi
@@ -268,8 +251,6 @@ def _order_nodes(
         if ix_next_node == -1:
             continue
 
-        final_face[j] = temp_face[ix_next_node]
+        result[j] = connected_faces[ix_next_node]
 
         d_current_angle = d_next_angle
-
-    return final_face
