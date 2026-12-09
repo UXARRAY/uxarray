@@ -671,6 +671,30 @@ def _construct_edge_centroids(node_x, node_y, node_z, edge_node_conn):
     return _normalize_xyz(centroid_x, centroid_y, centroid_z)
 
 
+# CF 1.11 4.1/4.2 units for latitude and longitude, lowercased for comparison.
+_LON_UNITS = {
+    "degrees_east",
+    "degree_east",
+    "degree_e",
+    "degrees_e",
+    "degreee",
+    "degreese",
+}
+_LAT_UNITS = {
+    "degrees_north",
+    "degree_north",
+    "degree_n",
+    "degrees_n",
+    "degreen",
+    "degreesn",
+}
+_ANGULAR_UNITS = (
+    _LON_UNITS | _LAT_UNITS | {"degrees", "degree", "deg", "rad", "radian", "radians"}
+)
+_RADIAN_UNITS = {"rad", "radian", "radians"}
+_LENGTH_UNITS = {"m", "km", "meter", "meters", "metre", "metres", "ft", "feet"}
+
+
 def _is_projected_grid(uxgrid) -> bool:
     """Return True if the grid uses projected (non-spherical) coordinates.
 
@@ -687,11 +711,15 @@ def _is_projected_grid(uxgrid) -> bool:
     Falls back to ``False`` (geographic) when no signal is found, preserving
     backward compatibility with all existing geographic UGRID files.
     """
-    if "node_lon" not in uxgrid._ds:
+    return _is_projected_ds(uxgrid._ds)
+
+
+def _is_projected_ds(ds) -> bool:
+    """``_is_projected_grid`` for a raw grid dataset, before it is wrapped."""
+    if "node_lon" not in ds:
         return False
 
-    da = uxgrid._ds["node_lon"]
-    attrs = da.attrs
+    attrs = ds["node_lon"].attrs
 
     # 1. standard_name
     stdname = attrs.get("standard_name", "") or ""
@@ -704,17 +732,6 @@ def _is_projected_grid(uxgrid) -> bool:
     # Guard against non-string values (e.g. None) before calling .lower().
     raw_units = attrs.get("units", "")
     units = raw_units.lower().strip() if isinstance(raw_units, str) else ""
-    _ANGULAR_UNITS = {
-        "degrees_east",
-        "degree_east",
-        "degree_e",
-        "degrees",
-        "degree",
-        "deg",
-        "rad",
-        "radians",
-    }
-    _LENGTH_UNITS = {"m", "km", "meter", "meters", "metre", "metres", "ft", "feet"}
     if units in _LENGTH_UNITS:
         return True
     if units in _ANGULAR_UNITS:
@@ -722,8 +739,8 @@ def _is_projected_grid(uxgrid) -> bool:
 
     # 3. grid_mapping variable
     gm_name = attrs.get("grid_mapping", "") or ""
-    if gm_name and gm_name in uxgrid._ds:
-        gm_attrs = uxgrid._ds[gm_name].attrs
+    if gm_name and gm_name in ds:
+        gm_attrs = ds[gm_name].attrs
         gm_name_val = gm_attrs.get("grid_mapping_name", "latitude_longitude")
         if gm_name_val != "latitude_longitude":
             return True
