@@ -328,14 +328,18 @@ def _construct_face_centroids(node_x, node_y, node_z, face_nodes, n_nodes_per_fa
 
 
 @njit(cache=True)
-def _smallest_enclosing_circle(points):
+def _smallest_enclosing_circle(face_node_idx, node_lon, node_lat):
     """Find the smallest circle that encloses all given points on a unit sphere
     using Welzl's algorithm.
 
     Parameters
     ----------
-    points : numpy.ndarray
-        An array of points as tuples of (lon, lat).
+    face_node_idx : numpy.ndarray
+        Indices of the nodes to enclose.
+    node_lon : numpy.ndarray
+        Longitudes of all nodes.
+    node_lat : numpy.ndarray
+        Latitudes of all nodes.
 
     Returns
     -------
@@ -343,13 +347,15 @@ def _smallest_enclosing_circle(points):
         The smallest enclosing circle as a tuple of center and radius.
     """
     # If 0 points, return a default circle
-    if len(points) == 0:
+    if len(face_node_idx) == 0:
         return ((0.0, 0.0), 0.0)
 
     # Randomize input to increase the chance of quickly finding the optimal solution.
     # (The optimal solution will be found eventually even without the shuffle,
     # but shuffling make O(n) scaling much more likely than the worst-case O(n^3).)
-    np.random.shuffle(points)
+    # Shuffle a copy, so the grid's connectivity stays untouched.
+    idx = face_node_idx.copy()
+    np.random.shuffle(idx)
 
     # The goal is to find the smallest circle that encloses all points;
     # such a circle is defined by at most 3 points on its boundary.
@@ -359,26 +365,29 @@ def _smallest_enclosing_circle(points):
 
     # Circles are built from float64 copies of the boundary points, while
     # inside-checks use points in their input dtype (e.g. float32).
+    # This is to provide bitwise identical results to a previous version
+    # (this used to be _welzl_recursive) when setting the same np.random.seed.
+    # TODO: reconsider/remove(?) these type conversions when fixing issue #1948.
 
     # starting guess: radius 0 circle (just the first point):
-    circle = ((np.float64(points[0][0]), np.float64(points[0][1])), 0.0)
-    for i in range(1, len(points)):
-        if _is_inside_circle(circle, points[i]):
+    circle = ((np.float64(node_lon[idx[0]]), np.float64(node_lat[idx[0]])), 0.0)
+    for i in range(1, len(idx)):
+        if _is_inside_circle(circle, (node_lon[idx[i]], node_lat[idx[i]])):
             continue
         # else, i must be on the boundary of the minimal circle containing 0..i
-        pi = (np.float64(points[i][0]), np.float64(points[i][1]))
+        pi = (np.float64(node_lon[idx[i]]), np.float64(node_lat[idx[i]]))
         circle = (pi, 0.0)
         for j in range(i):
-            if _is_inside_circle(circle, points[j]):
+            if _is_inside_circle(circle, (node_lon[idx[j]], node_lat[idx[j]])):
                 continue
             # else, i and j must both be on boundary of min circle containing 0..i
-            pj = (np.float64(points[j][0]), np.float64(points[j][1]))
+            pj = (np.float64(node_lon[idx[j]]), np.float64(node_lat[idx[j]]))
             circle = _circle_from_two_points(pi, pj)
             for k in range(j):
-                if _is_inside_circle(circle, points[k]):
+                if _is_inside_circle(circle, (node_lon[idx[k]], node_lat[idx[k]])):
                     continue
                 # else, i and j and k must all be on boundary of min circle containing 0..i
-                pk = (np.float64(points[k][0]), np.float64(points[k][1]))
+                pk = (np.float64(node_lon[idx[k]]), np.float64(node_lat[idx[k]]))
                 circle = _circle_from_three_points(pi, pj, pk)
     return circle
 
@@ -558,22 +567,11 @@ def _construct_face_centerpoints(node_lon, node_lat, face_nodes, n_nodes_per_fac
     ctrpt_lon = np.zeros(num_faces, dtype=np.float64)
     ctrpt_lat = np.zeros(num_faces, dtype=np.float64)
 
-    # Pre-compute all points arrays
-    points_arrays = [
-        np.column_stack(
-            (
-                node_lon[face_nodes[face_idx, :n_max_nodes]],
-                node_lat[face_nodes[face_idx, :n_max_nodes]],
-            )
-        )
-        for face_idx, n_max_nodes in enumerate(n_nodes_per_face)
-    ]
-
-    # Compute circles for all faces
-    for ipoint in prange(len(points_arrays)):
-        circle_lonlat = _smallest_enclosing_circle(points_arrays[ipoint])[0]
-        ctrpt_lon[ipoint] = circle_lonlat[0]
-        ctrpt_lat[ipoint] = circle_lonlat[1]
+    for face_idx in prange(num_faces):
+        face_node_idx = face_nodes[face_idx, : n_nodes_per_face[face_idx]]
+        circle_lonlat = _smallest_enclosing_circle(face_node_idx, node_lon, node_lat)[0]
+        ctrpt_lon[face_idx] = circle_lonlat[0]
+        ctrpt_lat[face_idx] = circle_lonlat[1]
     return ctrpt_lon, ctrpt_lat
 
 
