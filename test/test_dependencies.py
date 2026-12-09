@@ -38,6 +38,18 @@ def test_hvplot_optional():
     _assert_not_imported_after_import_uxarray("hvplot")
 
 
+def test_polars_imported_lazily():
+    """Test that polars is not imported by `import uxarray`.
+
+    polars is a required dependency, but only a few code paths use it
+    (HEALPix and dask-backed SCRIP readers, grid validation, zonal
+    weights). Its runtime library is large (~160 MB), which matters when
+    the environment sits on a network filesystem with a cold cache, so it
+    is imported inside the functions that use it.
+    """
+    _assert_not_imported_after_import_uxarray("polars")
+
+
 def test_no_numba_kernels_built_on_import():
     """Test that `import uxarray` does not build any numba kernel.
 
