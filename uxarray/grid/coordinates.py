@@ -352,7 +352,7 @@ def _smallest_enclosing_circle(face_node_idx, node_lon, node_lat):
 
     # Randomize input to increase the chance of quickly finding the optimal solution.
     # (The optimal solution will be found eventually even without the shuffle,
-    # but shuffling make O(n) scaling much more likely than the worst-case O(n^3).)
+    # but shuffling makes O(n) scaling much more likely than the worst-case O(n^3).)
     # Shuffle a copy, so the grid's connectivity stays untouched.
     idx = face_node_idx.copy()
     np.random.shuffle(idx)

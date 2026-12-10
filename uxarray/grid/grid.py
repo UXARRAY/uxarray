@@ -756,22 +756,31 @@ class Grid:
             )
 
     def construct_face_centers(self, method="cartesian average"):
-        """Constructs face centers, this method provides users direct control
-        of the method for constructing the face centers, the default method is
-        "cartesian average", but a more accurate method is "welzl" that is
-        based on the recursive Welzl algorithm. It must be noted that this
-        method can override the parsed/recompute the original parsed face
-        centers.
+        """Constructs face center arrays, saving results directly to the grid.
+
+        This method writes face_lon, face_lat, face_x, face_y, and face_z
+        directly to this grid object, overwriting existing values if present.
+
+        It is usually only necessary if using a non-default method like "welzl";
+        any missing arrays are otherwise automatically constructed
+        upon first access, using the default method ("cartesian average").
+
+        .. warning::
+            Known issues: (1) "welzl" method currently gives the wrong face_x/y/z
+            (but lon and lat are correct), and (2) if face_x/y/z exist,
+            the default ("cartesian average") method reuses them instead of recomputing,
+            and infers face_lon/lat from the re-used values.
+            See: https://github.com/UXARRAY/uxarray/issues/1954.
 
         Parameters
         ----------
         method : str, default="cartesian average"
-            Supported methods are "cartesian average" and "welzl"
+            Method to use for constructing the face centers. Options are:
 
-        Returns
-        -------
-        None
-            This method constructs the face_lon and face_lat attributes for the grid object.
+            - "cartesian average" (default): average Cartesian coordinates of the face's nodes,
+              projecting the result back onto the unit sphere.
+            - "welzl": center of the smallest circle containing all of the face's nodes,
+              via Welzl's algorithm for more accurate face centers.
 
         Examples
         --------
