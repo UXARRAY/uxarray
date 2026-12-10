@@ -50,11 +50,17 @@ jobs:
             // workflow_run.pull_requests is empty for fork PRs, so find the PR
             // by the run's head branch and pin it to the run's head commit.
             const run = context.payload.workflow_run;
+            // Null once the PR's fork is deleted.
+            const headOwner = run.head_repository?.owner?.login;
+            if (!headOwner) {
+              core.notice('The run\'s head repository is gone; not commenting.');
+              return;
+            }
             const { data: candidates } = await github.rest.pulls.list({
               owner,
               repo,
               state: 'open',
-              head: `${run.head_repository.owner.login}:${run.head_branch}`,
+              head: `${headOwner}:${run.head_branch}`,
             });
             const pr = candidates.find(p => p.head.sha === run.head_sha);
             if (!pr) {
