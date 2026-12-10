@@ -122,10 +122,10 @@ jobs:
   report-failed:
     name: report-failed
     needs: [ upstream-dev, failure-issue ]
-    # always(): failure-issue is skipped off main (and on forks), and a skipped
-    # need would otherwise skip this job too and leave a failed run green.
+    # Runs when failure-issue is skipped (off main, forks), but not after a cancel
+    # or a skipped test job (fork cron), which leaves no test results.
     if: |
-      always()
+      !cancelled()
       && needs.upstream-dev.result != 'skipped'
       && needs.upstream-dev.outputs.testresults != 'success'
     runs-on: ubuntu-latest

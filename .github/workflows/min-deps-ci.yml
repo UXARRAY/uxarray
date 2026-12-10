@@ -145,10 +145,10 @@ jobs:
   report-failed:
     name: report-failed
     needs: [min-deps, failure-issue]
-    # A skipped min-deps (fork cron) has no test results, which would read as a
-    # failure here.
+    # Runs when failure-issue is skipped (off main, forks), but not after a cancel
+    # or a skipped test job (fork cron), which leaves no test results.
     if: |
-      always()
+      !cancelled()
       && needs.min-deps.result != 'skipped'
       && needs.min-deps.outputs.testresults != 'success'
     runs-on: ubuntu-latest
