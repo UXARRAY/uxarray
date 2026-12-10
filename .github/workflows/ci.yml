@@ -85,10 +85,7 @@ jobs:
         - name: checkout
           uses: actions/checkout@v7
 
-        # Rotates the environment cache daily (the keys below use it).
-        - name: Get date
-          run: echo "TODAY=$(date -u '+%Y%m%d')" >> "$GITHUB_ENV"
-
+        # Fixed key: restores need an exact match, so a dated one would never hit.
         - name: environment setup
           id: link-env-setup
           continue-on-error: true
@@ -96,7 +93,7 @@ jobs:
           with:
             environment-file: ci/docs.yml
             cache-environment: true
-            cache-environment-key: "linkcheck-${{env.TODAY}}"
+            cache-environment-key: "linkcheck-"
             create-args: >-
               python=3.12
 
@@ -107,7 +104,7 @@ jobs:
             download-micromamba: false
             environment-file: ci/docs.yml
             cache-environment: true
-            cache-environment-key: "linkcheck-${{env.TODAY}}"
+            cache-environment-key: "linkcheck-"
             create-args: >-
               python=3.12
 
