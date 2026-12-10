@@ -137,10 +137,16 @@ def _construct_dual_faces(
 
         # Get the face indices this node connects to (these become dual face nodes)
         connected_faces = node_face_connectivity[i][0 : n_edges[i]]
+        i0 = connected_faces[0]
+        # _order_nodes assumes any fill values come last, so skip rows
+        # with fill value first (to leave the dual face as all fill values).
+        # TODO: consider checking for fill values in the middle, too,
+        # which currently could give a wrong dual face.
+        if i0 == INT_FILL_VALUE:
+            continue
 
         # Order the nodes using the angles so the faces have nodes in counter-clockwise sequence
         node_central = (node_x[i], node_y[i], node_z[i])
-        i0 = connected_faces[0]
         node_0 = (dual_node_x[i0], dual_node_y[i0], dual_node_z[i0])
         # Works directly in the pre-allocated array, to avoid unnecessary copies
         _order_nodes(
@@ -209,7 +215,7 @@ def _order_nodes(
     for j in range(1, n_edges):
         _cur_face_temp_idx = connected_faces[j]
 
-        if _cur_face_temp_idx is not INT_FILL_VALUE:
+        if _cur_face_temp_idx != INT_FILL_VALUE:
             sub = (
                 dual_node_x[_cur_face_temp_idx],
                 dual_node_y[_cur_face_temp_idx],
