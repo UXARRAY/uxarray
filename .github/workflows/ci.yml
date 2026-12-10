@@ -5,10 +5,15 @@ on:
   schedule:
      - cron: '0 0 * * *' # Daily “At 00:00”
 
+# A newer push to a PR supersedes its running checks.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
-    # if: |
-    #   github.repository == 'UXARRAY/uxarray'
+    # Forks inherit the cron; skip it there but keep their PRs and manual runs.
+    if: github.repository == 'UXARRAY/uxarray' || github.event_name != 'schedule'
     name: Python (${{ matrix.python-version }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     env:
@@ -23,11 +28,6 @@ jobs:
         os: [ "ubuntu-latest", "macos-latest", "windows-latest"]
         python-version: ["3.12", "3.13", "3.14"]
     steps:
-      - name: Cancel previous runs
-        uses: styfle/cancel-workflow-action@0.13.1
-        with:
-          access_token: ${{ github.token }}
-
       - name: checkout
         uses: actions/checkout@v7
         with:
@@ -74,7 +74,9 @@ jobs:
           python -m pytest --doctest-modules uxarray/core/api.py uxarray/core/dataarray.py uxarray/core/dataset.py uxarray/grid/grid.py
 
   link-check:
-      if: github.event_name != 'pull_request'
+      if: |
+        github.event_name != 'pull_request'
+        && (github.repository == 'UXARRAY/uxarray' || github.event_name != 'schedule')
       runs-on: ubuntu-latest
       defaults:
         run:
@@ -83,6 +85,7 @@ jobs:
         - name: checkout
           uses: actions/checkout@v7
 
+        # Fixed key: restores need an exact match, so a dated one would never hit.
         - name: environment setup
           id: link-env-setup
           continue-on-error: true
@@ -90,7 +93,7 @@ jobs:
           with:
             environment-file: ci/docs.yml
             cache-environment: true
-            cache-environment-key: "linkcheck-${{env.TODAY}}"
+            cache-environment-key: "linkcheck-"
             create-args: >-
               python=3.12
 
@@ -101,7 +104,7 @@ jobs:
             download-micromamba: false
             environment-file: ci/docs.yml
             cache-environment: true
-            cache-environment-key: "linkcheck-${{env.TODAY}}"
+            cache-environment-key: "linkcheck-"
             create-args: >-
               python=3.12
 
@@ -131,6 +134,7 @@ jobs:
     # Just a single machine and single Python version should be good enough,
     # the goal here is to spot-check that optional deps work as expected,
     # not to run an exhaustive set of tests with each combination of deps.
+    if: github.repository == 'UXARRAY/uxarray' || github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: checkout

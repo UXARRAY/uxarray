@@ -15,6 +15,8 @@ concurrency:
 jobs:
   upstream-dev:
     name: upstream-dev
+    # Forks inherit the cron; skip it there but keep manual runs.
+    if: github.repository == 'UXARRAY/uxarray' || github.event_name != 'schedule'
     runs-on: ubuntu-latest
     continue-on-error: true
     defaults:
@@ -120,7 +122,12 @@ jobs:
   report-failed:
     name: report-failed
     needs: [ upstream-dev, failure-issue ]
-    if: ${{needs.upstream-dev.outputs.testresults != 'success'}}
+    # Runs when failure-issue is skipped (off main, forks), but not after a cancel
+    # or a skipped test job (fork cron), which leaves no test results.
+    if: |
+      !cancelled()
+      && needs.upstream-dev.result != 'skipped'
+      && needs.upstream-dev.outputs.testresults != 'success'
     runs-on: ubuntu-latest
     defaults:
       run:
