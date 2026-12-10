@@ -100,10 +100,11 @@ def _get_grid(
         return grid_filename_or_obj, chunks
 
     chunks_kwargs = {
-        "chunks": chunks,
         "chunk_grid": chunk_grid,
         "return_chunks": True,
     }
+    if chunks is not None:
+        chunks_kwargs["chunks"] = chunks
     grid_kwargs = {**grid_kwargs, **chunks_kwargs}
 
     # Create a Grid

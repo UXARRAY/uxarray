@@ -563,6 +563,22 @@ def test_open_dataset_chunk_grid_false(tmp_path):
     assert dict(dsB.uxgrid._ds.chunks) == {}
 
 
+def test_open_dataset_chunk_grid_only():
+    """When chunks are provided via grid_kwargs only, ensure chunked grid, unchunked data.
+    Regression test for issue temporarily introduced while working on PR #1904.
+    """
+    grid_path = ux.tutorial.file_path("outCSne30-vortex", "grid")
+    data_path = ux.tutorial.file_path("outCSne30-vortex", "data")
+    ds = ux.open_dataset(grid_path, data_path, grid_kwargs={"chunks": {"n_face": 1800}})
+    # (sizes determine chunks dict; assert hard-coded sizes to ensure any failures
+    # later are related to the chunks methods, not due to any meshfile changes.)
+    assert ds.sizes['n_face'] == ds.uxgrid.sizes['n_face'] == 5400
+    # ensure chunked grid, unchunked data:
+    chunks = ds.uxgrid._ds.chunks
+    assert chunks['n_face'] == (1800, 1800, 1800)
+    assert ds.chunks['n_face'] == (5400,)
+
+
 def test_copy_dataset(gridpath, datasetpath):
     """Loads a single dataset with its grid topology file using uxarray's
     open_dataset call and make a copy of the object."""
