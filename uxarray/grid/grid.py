@@ -2154,20 +2154,21 @@ class Grid:
         ----------
         method: str, defaults to "equiangle"
             The method to use for computing skewness. Options are:
-            - "equiangle": computes the equiangular skewness of each face:
-                equiangle_skewness = max((Amax - Areg) / (pi - Areg), (Areg - Amin) / Areg)
-                where Amin, Amax = min, max of the angles at the nodes of the face,
-                and Areg = internal angle at all nodes for a regular polygon with
-                the same number of sides and covering the same area as this face.
-            - (other options not yet implemented)
+
+            - ``"equiangle"``: the equiangular skewness of each face,
+              ``max((Amax - Areg) / (pi - Areg), (Areg - Amin) / Areg)``,
+              where ``Amin`` and ``Amax`` are the smallest and largest angles at the
+              face's nodes, and ``Areg`` is the angle at every node of a regular polygon
+              with the same number of sides and the same area as this face.
+            - Other methods are not implemented yet.
         as_uxarray: bool, defaults to False
-            Whether to return a uxarray.DataArray (if True) or an xarray.DataArray (if False).
-            If True, equivalent to uxarray.DataArray(self.compute_skewness(..., as_uxarray=False), uxgrid=self).
+            Whether to return a ``UxDataArray`` (if True) or an ``xarray.DataArray`` (if False).
+            If True, equivalent to ``UxDataArray(self.compute_skewness(..., as_uxarray=False), uxgrid=self)``.
 
         Returns
         -------
-        skewness : xr.DataArray or uxarray.UxDataArray (if as_uxarray=True)
-            The skewness of each face in the grid.
+        skewness : xr.DataArray or UxDataArray
+            The skewness of each face in the grid (a ``UxDataArray`` if ``as_uxarray=True``).
             Has 'n_face' dimension, with same size as in self.
         """
         if method == "equiangle":
