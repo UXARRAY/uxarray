@@ -2,7 +2,6 @@ from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
-import polars as pl
 import xarray as xr
 from numba import njit
 
@@ -278,6 +277,7 @@ def _dedup_scrip_nodes_dask(corner_lon, corner_lat):
     import dask
     import dask.array as dask_array
     import dask.dataframe as dd
+    import polars as pl
 
     coords = dask_array.stack([corner_lon, corner_lat], axis=1)
     ddf = dd.from_dask_array(coords, columns=["lon", "lat"])
