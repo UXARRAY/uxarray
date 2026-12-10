@@ -328,73 +328,68 @@ def _construct_face_centroids(node_x, node_y, node_z, face_nodes, n_nodes_per_fa
 
 
 @njit(cache=True)
-def _welzl_recursive(points, boundary, R):
-    """Recursive helper function for Welzl's algorithm to find the smallest
-    enclosing circle.
-
-    Parameters
-    ----------
-    points : numpy.ndarray
-        The set of points to consider.
-    boundary : numpy.ndarray
-        The current boundary points of the minimal enclosing circle.
-    R : tuple
-        The current minimal enclosing circle.
-
-    Returns
-    -------
-    tuple
-        The smallest enclosing circle as a tuple of center and radius.
-    """
-    # Base case: no points or boundary has 3 points
-    if len(points) == 0 or len(boundary) == 3:
-        # Construct the minimal circle based on the number of boundary points
-        if len(boundary) == 0:
-            # Return a default circle if no boundary points are available
-            return ((0.0, 0.0), 0.0)
-        elif len(boundary) == 1:
-            return _circle_from_two_points(boundary[0], boundary[0])
-        elif len(boundary) == 2:
-            return _circle_from_two_points(boundary[0], boundary[1])
-        elif len(boundary) == 3:
-            return _circle_from_three_points(boundary[0], boundary[1], boundary[2])
-
-    p = points[-1]
-    temp_points = points[:-1]
-    circle = _welzl_recursive(temp_points, boundary, R)
-
-    # Check if the chosen point is inside the current circle
-    if circle and _is_inside_circle(circle, p):
-        return circle
-    # If not, the point must be on the boundary of the minimal enclosing circle
-    else:
-        new_boundary = np.empty(
-            (boundary.shape[0] + 1, boundary.shape[1]), dtype=boundary.dtype
-        )
-        new_boundary[:-1] = boundary
-        new_boundary[-1] = p
-        return _welzl_recursive(temp_points, new_boundary, R)
-
-
-@njit(cache=True)
-def _smallest_enclosing_circle(points):
+def _smallest_enclosing_circle(face_node_idx, node_lon, node_lat):
     """Find the smallest circle that encloses all given points on a unit sphere
     using Welzl's algorithm.
 
     Parameters
     ----------
-    points : numpy.ndarray
-        An array of points as tuples of (lon, lat).
+    face_node_idx : numpy.ndarray
+        Indices of the nodes to enclose.
+    node_lon : numpy.ndarray
+        Longitudes of all nodes.
+    node_lat : numpy.ndarray
+        Latitudes of all nodes.
 
     Returns
     -------
     tuple
         The smallest enclosing circle as a tuple of center and radius.
     """
-    np.random.shuffle(
-        points
-    )  # Randomize the input to increase the chance of an optimal solution
-    return _welzl_recursive(points, np.empty((0, 2)), None)
+    # If 0 points, return a default circle
+    if len(face_node_idx) == 0:
+        return ((0.0, 0.0), 0.0)
+
+    # Randomize input to increase the chance of quickly finding the optimal solution.
+    # (The optimal solution will be found eventually even without the shuffle,
+    # but shuffling makes O(n) scaling much more likely than the worst-case O(n^3).)
+    # Shuffle a copy, so the grid's connectivity stays untouched.
+    idx = face_node_idx.copy()
+    np.random.shuffle(idx)
+
+    # The goal is to find the smallest circle that encloses all points;
+    # such a circle is defined by at most 3 points on its boundary.
+    # The key insight from Welzl is:
+    # if point n+1 is outside the minimal circle containing 0..n, then
+    # it must be on the boundary of the minimal circle containing 0..n+1.
+
+    # Circles are built from float64 copies of the boundary points, while
+    # inside-checks use points in their input dtype (e.g. float32).
+    # This is to provide bitwise identical results to a previous version
+    # (this used to be _welzl_recursive) when setting the same np.random.seed.
+    # TODO: reconsider/remove(?) these type conversions when fixing issue #1948.
+
+    # starting guess: radius 0 circle (just the first point):
+    circle = ((np.float64(node_lon[idx[0]]), np.float64(node_lat[idx[0]])), 0.0)
+    for i in range(1, len(idx)):
+        if _is_inside_circle(circle, (node_lon[idx[i]], node_lat[idx[i]])):
+            continue
+        # else, i must be on the boundary of the minimal circle containing 0..i
+        pi = (np.float64(node_lon[idx[i]]), np.float64(node_lat[idx[i]]))
+        circle = (pi, 0.0)
+        for j in range(i):
+            if _is_inside_circle(circle, (node_lon[idx[j]], node_lat[idx[j]])):
+                continue
+            # else, i and j must both be on boundary of min circle containing 0..i
+            pj = (np.float64(node_lon[idx[j]]), np.float64(node_lat[idx[j]]))
+            circle = _circle_from_two_points(pi, pj)
+            for k in range(j):
+                if _is_inside_circle(circle, (node_lon[idx[k]], node_lat[idx[k]])):
+                    continue
+                # else, i and j and k must all be on boundary of min circle containing 0..i
+                pk = (np.float64(node_lon[idx[k]]), np.float64(node_lat[idx[k]]))
+                circle = _circle_from_three_points(pi, pj, pk)
+    return circle
 
 
 @njit(cache=True)
@@ -572,22 +567,11 @@ def _construct_face_centerpoints(node_lon, node_lat, face_nodes, n_nodes_per_fac
     ctrpt_lon = np.zeros(num_faces, dtype=np.float64)
     ctrpt_lat = np.zeros(num_faces, dtype=np.float64)
 
-    # Pre-compute all points arrays
-    points_arrays = [
-        np.column_stack(
-            (
-                node_lon[face_nodes[face_idx, :n_max_nodes]],
-                node_lat[face_nodes[face_idx, :n_max_nodes]],
-            )
-        )
-        for face_idx, n_max_nodes in enumerate(n_nodes_per_face)
-    ]
-
-    # Compute circles for all faces
-    for ipoint in prange(len(points_arrays)):
-        circle_lonlat = _smallest_enclosing_circle(points_arrays[ipoint])[0]
-        ctrpt_lon[ipoint] = circle_lonlat[0]
-        ctrpt_lat[ipoint] = circle_lonlat[1]
+    for face_idx in prange(num_faces):
+        face_node_idx = face_nodes[face_idx, : n_nodes_per_face[face_idx]]
+        circle_lonlat = _smallest_enclosing_circle(face_node_idx, node_lon, node_lat)[0]
+        ctrpt_lon[face_idx] = circle_lonlat[0]
+        ctrpt_lat[face_idx] = circle_lonlat[1]
     return ctrpt_lon, ctrpt_lat
 
 
@@ -671,6 +655,30 @@ def _construct_edge_centroids(node_x, node_y, node_z, edge_node_conn):
     return _normalize_xyz(centroid_x, centroid_y, centroid_z)
 
 
+# CF 1.11 4.1/4.2 units for latitude and longitude, lowercased for comparison.
+_LON_UNITS = {
+    "degrees_east",
+    "degree_east",
+    "degree_e",
+    "degrees_e",
+    "degreee",
+    "degreese",
+}
+_LAT_UNITS = {
+    "degrees_north",
+    "degree_north",
+    "degree_n",
+    "degrees_n",
+    "degreen",
+    "degreesn",
+}
+_ANGULAR_UNITS = (
+    _LON_UNITS | _LAT_UNITS | {"degrees", "degree", "deg", "rad", "radian", "radians"}
+)
+_RADIAN_UNITS = {"rad", "radian", "radians"}
+_LENGTH_UNITS = {"m", "km", "meter", "meters", "metre", "metres", "ft", "feet"}
+
+
 def _is_projected_grid(uxgrid) -> bool:
     """Return True if the grid uses projected (non-spherical) coordinates.
 
@@ -687,11 +695,15 @@ def _is_projected_grid(uxgrid) -> bool:
     Falls back to ``False`` (geographic) when no signal is found, preserving
     backward compatibility with all existing geographic UGRID files.
     """
-    if "node_lon" not in uxgrid._ds:
+    return _is_projected_ds(uxgrid._ds)
+
+
+def _is_projected_ds(ds) -> bool:
+    """``_is_projected_grid`` for a raw grid dataset, before it is wrapped."""
+    if "node_lon" not in ds:
         return False
 
-    da = uxgrid._ds["node_lon"]
-    attrs = da.attrs
+    attrs = ds["node_lon"].attrs
 
     # 1. standard_name
     stdname = attrs.get("standard_name", "") or ""
@@ -704,17 +716,6 @@ def _is_projected_grid(uxgrid) -> bool:
     # Guard against non-string values (e.g. None) before calling .lower().
     raw_units = attrs.get("units", "")
     units = raw_units.lower().strip() if isinstance(raw_units, str) else ""
-    _ANGULAR_UNITS = {
-        "degrees_east",
-        "degree_east",
-        "degree_e",
-        "degrees",
-        "degree",
-        "deg",
-        "rad",
-        "radians",
-    }
-    _LENGTH_UNITS = {"m", "km", "meter", "meters", "metre", "metres", "ft", "feet"}
     if units in _LENGTH_UNITS:
         return True
     if units in _ANGULAR_UNITS:
@@ -722,8 +723,8 @@ def _is_projected_grid(uxgrid) -> bool:
 
     # 3. grid_mapping variable
     gm_name = attrs.get("grid_mapping", "") or ""
-    if gm_name and gm_name in uxgrid._ds:
-        gm_attrs = uxgrid._ds[gm_name].attrs
+    if gm_name and gm_name in ds:
+        gm_attrs = ds[gm_name].attrs
         gm_name_val = gm_attrs.get("grid_mapping_name", "latitude_longitude")
         if gm_name_val != "latitude_longitude":
             return True
