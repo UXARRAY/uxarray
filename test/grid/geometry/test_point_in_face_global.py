@@ -6,6 +6,7 @@ import pytest
 
 from uxarray.grid.point_in_face import (
     _LOC_INSIDE,
+    _LOC_ON_EDGE,
     _LOC_OUTSIDE,
     _point_in_face,
     _point_in_polygon_sphere,
@@ -107,3 +108,53 @@ def test_node_index_entry_point_accepts_tuple():
     nodes = np.arange(3)
     assert _point_in_face((1.0, 0.0, 0.0), nodes, *polygon.T)
     assert not _point_in_face((-1.0, 0.0, 0.0), nodes, *polygon.T)
+
+
+def _unit(v):
+    v = np.asarray(v, dtype=np.float64)
+    return v / np.linalg.norm(v, axis=-1, keepdims=True)
+
+
+@pytest.mark.parametrize("length", [1e-3, 1e-6, 1e-9])
+def test_edge_band_is_angular_at_every_edge_length(length):
+    """The on-edge band must not widen as edges get shorter.
+
+    Edge a-b lies on the equator; points a small angle d to either side of
+    its midpoint must be inside and outside, not on the edge.
+    """
+    a = _unit([1.0, -length / 2, 0.0])
+    b = _unit([1.0, length / 2, 0.0])
+    c = _unit([1.0, 0.0, length])
+    polygon = np.array([a, b, c])
+    d = max(1e-3 * length, 1e-10)
+    assert _point_in_polygon_sphere(_unit([1.0, 0.0, d]), polygon) == _LOC_INSIDE
+    assert _point_in_polygon_sphere(_unit([1.0, 0.0, -d]), polygon) == _LOC_OUTSIDE
+    assert _point_in_polygon_sphere(_unit([1.0, 0.0, 0.0]), polygon) == _LOC_ON_EDGE
+    # Past the end of the edge, on its great circle, is not on the edge.
+    assert _point_in_polygon_sphere(_unit([1.0, length, 0.0]), polygon) == _LOC_OUTSIDE
+
+
+def test_tiny_edge_does_not_capture_the_sphere():
+    """An edge shorter than any absolute tolerance must not match every point."""
+    lon = np.deg2rad([10.0, 10.0 + 1e-12, 10.0])
+    lat = np.deg2rad([10.0, 10.0, 10.1])
+    polygon = np.c_[np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]
+    rng = np.random.default_rng(0)
+    points = _unit(rng.normal(size=(3000, 3)))
+    hits = [_point_in_polygon_sphere(q, polygon) != _LOC_OUTSIDE for q in points]
+    assert not any(hits)
+
+
+@pytest.mark.parametrize("scale", [1.0 - 1e-8, 1.0 + 1e-8])
+def test_query_norm_does_not_flip_small_faces(scale):
+    """A query a few ulp off the unit sphere stays inside a 1 km face."""
+    d = np.deg2rad(0.009)
+    lon = np.array([0.0, d, d / 2])
+    lat = np.array([0.0, 0.0, d])
+    polygon = np.c_[np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]
+    rng = np.random.default_rng(1)
+    qlon = d * rng.uniform(0.3, 0.7, 500)
+    qlat = d * rng.uniform(0.1, 0.4, 500)
+    points = np.c_[np.cos(qlat) * np.cos(qlon), np.cos(qlat) * np.sin(qlon), np.sin(qlat)]
+    inside = [_point_in_polygon_sphere(q * scale, polygon) == _LOC_INSIDE for q in points]
+    assert all(inside)

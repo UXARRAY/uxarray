@@ -277,6 +277,8 @@ def test_face_bounds_contain_every_node(gridpath):
         ux.open_grid(gridpath("ugrid", "geoflow-small", "grid.nc")),
         ux.open_grid(gridpath("mpas", "QU", "oQU480.231010.nc")),
         ux.Grid.from_healpix(3),
+        # Node vectors as short as 0.967; bounds must normalize them first.
+        ux.open_grid(gridpath("exodus", "mixed", "mixed.exo")),
     ]
     for uxgrid in grids:
         node_min, node_max = _node_lat_range(uxgrid)
@@ -286,3 +288,11 @@ def test_face_bounds_contain_every_node(gridpath):
 
     triangles = grids[0].face_bounds_lat.values
     nt.assert_allclose(triangles[:, 0], [75, 50, 58])
+
+
+def test_face_reaching_both_polar_caps_checks_both_poles():
+    """A face with a vertex near the north pole can still contain the south pole."""
+    face = [[0.0, 85.0], [120.0, -82.0], [240.0, -82.0]]
+    uxgrid = ux.Grid.from_face_vertices(np.array([face]), latlon=True)
+    nt.assert_allclose(uxgrid.face_bounds_lat.values[0], [-90.0, 85.0])
+    nt.assert_allclose(uxgrid.face_bounds_lon.values[0], [-180.0, 180.0])

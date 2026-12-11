@@ -290,10 +290,12 @@ def _check_normalization(grid):
         y = grid._ds[f"{name}_y"]
         z = grid._ds[f"{name}_z"]
 
-        # compute the max deviation from 1.0
-        max_dev = abs((x**2 + y**2 + z**2 - 1.0).max().compute())
+        # Largest deviation of |v|^2 from 1 in either direction, judged against
+        # the precision the coordinates are stored in.
+        max_dev = abs(x**2 + y**2 + z**2 - 1.0).max().compute()
+        tol = max(ERROR_TOLERANCE, 8.0 * np.finfo(x.dtype).eps)
 
-        if max_dev > ERROR_TOLERANCE:
+        if max_dev > tol:
             grid._normalized = False
             return False
 

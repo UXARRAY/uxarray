@@ -7,7 +7,7 @@ import numpy as np
 from numba import njit, prange
 
 from uxarray.constants import INT_DTYPE, INT_FILL_VALUE, POINT_IN_FACE_CULL_THRESHOLDS
-from uxarray.grid.arcs import _normal_dot_value, on_minor_arc
+from uxarray.grid.arcs import _normal_dot_value
 from uxarray.utils.computing import accucross
 from uxarray.utils.numba_math import _numba_dot3, _numba_sub3
 from uxarray.utils.parallel import parallel_njit
@@ -24,7 +24,60 @@ _LOC_ON_VERTEX = 2
 _LOC_ON_EDGE = 3
 
 _VERTEX_TOL = 1e-12
-_EDGE_TOL = 1e-10
+# Half-width of the on-edge band in radians, independent of edge length.
+_EDGE_TOL_RAD = 1e-12
+
+
+@njit(cache=True, inline="always")
+def _dot_hilo(ax, ay, az, alx, aly, alz, bx, by, bz, blx, bly, blz):
+    """(a_hi + a_lo) . (b_hi + b_lo) for two ``accucross`` results.
+
+    The a_lo . b_lo term is O(eps^2) and dropped.
+    """
+    return _normal_dot_value(ax, ay, az, alx, aly, alz, bx, by, bz) + (
+        ax * blx + ay * bly + az * blz
+    )
+
+
+@njit(cache=True, inline="always")
+def _on_edge(
+    orient,
+    nx,
+    ny,
+    nz,
+    lx,
+    ly,
+    lz,
+    ux,
+    uy,
+    uz,
+    ulx,
+    uly,
+    ulz,
+    vx,
+    vy,
+    vz,
+    vlx,
+    vly,
+    vlz,
+):
+    """True if q is within ``_EDGE_TOL_RAD`` of the minor arc a -> b.
+
+    Takes n = a x b, u = q x a, v = q x b and orient = n . q. Each test is
+    |n| times the sine of an angle, so a tolerance scaled by |n| is the same
+    angular band at every edge length.
+    """
+    norm = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if not norm > 0.0:
+        return False
+    tol = _EDGE_TOL_RAD * norm
+    if abs(orient) > tol:
+        return False
+    # -(q x a) . (a x b) = q.b - (a.b)(q.a): negative means q is before a.
+    if -_dot_hilo(ux, uy, uz, ulx, uly, ulz, nx, ny, nz, lx, ly, lz) < -tol:
+        return False
+    # (q x b) . (a x b) = q.a - (a.b)(q.b): negative means q is past b.
+    return _dot_hilo(vx, vy, vz, vlx, vly, vlz, nx, ny, nz, lx, ly, lz) >= -tol
 
 
 @njit(cache=True)
@@ -70,18 +123,47 @@ def _classify_polygon_nodes(q, nodes_idx, node_x, node_y, node_z):
         if dx * dx + dy * dy + dz * dz < _VERTEX_TOL * _VERTEX_TOL:
             return _LOC_ON_VERTEX
 
+    # u = q x a carries over as v = q x b of the previous edge, so each edge
+    # costs two compensated cross products.
+    i0 = 0 if nodes_idx is None else nodes_idx[0]
+    ux, uy, uz, ulx, uly, ulz = accucross(
+        q[0], q[1], q[2], node_x[i0], node_y[i0], node_z[i0]
+    )
     winding = 0.0
     for i in range(n):
         ia = i if nodes_idx is None else nodes_idx[i]
         ib = (i + 1) % n if nodes_idx is None else nodes_idx[(i + 1) % n]
         a = (node_x[ia], node_y[ia], node_z[ia])
         b = (node_x[ib], node_y[ib], node_z[ib])
-        if on_minor_arc(q, a, b, _EDGE_TOL):
-            return _LOC_ON_EDGE
         nx, ny, nz, lx, ly, lz = accucross(a[0], a[1], a[2], b[0], b[1], b[2])
         numerator = _normal_dot_value(nx, ny, nz, lx, ly, lz, q[0], q[1], q[2])
-        denominator = _numba_dot3(a, b) - _numba_dot3(q, a) * _numba_dot3(q, b)
+        vx, vy, vz, vlx, vly, vlz = accucross(q[0], q[1], q[2], b[0], b[1], b[2])
+        if _on_edge(
+            numerator,
+            nx,
+            ny,
+            nz,
+            lx,
+            ly,
+            lz,
+            ux,
+            uy,
+            uz,
+            ulx,
+            uly,
+            ulz,
+            vx,
+            vy,
+            vz,
+            vlx,
+            vly,
+            vlz,
+        ):
+            return _LOC_ON_EDGE
+        # (q x a) . (q x b) keeps its sign when |q| is not exactly 1.
+        denominator = _dot_hilo(ux, uy, uz, ulx, uly, ulz, vx, vy, vz, vlx, vly, vlz)
         winding += math.atan2(numerator, denominator)
+        ux, uy, uz, ulx, uly, ulz = vx, vy, vz, vlx, vly, vlz
 
     # Signed area fixes ring orientation independently of q, including concavity.
     area = 0.0
@@ -164,16 +246,15 @@ def _set_faces_containing_point(
     Test each candidate face to see if it contains the query point,
     setting result[i, j] = candidate_indices[k] for all k where the
     point is inside the face. j starts at 0 and increments by 1 for
-    each hit. Returns the total number of hits.
+    each hit. Returns the total number of hits, which can exceed the
+    row width; hits past the end of the row are counted but not stored.
 
     Parameters
     ----------
-    result : np.ndarray, shape (n_points, max_possible_hits)
-        Preallocated array to store face indices for each point.
-        max_possible_hits can be much less than max_candidates;
-        the maximum number of hits is n_max_face_nodes, because
-        the "worst case" of point being a node would lead to hits
-        of all faces it is a part of, but nothing else.
+    result : np.ndarray, shape (n_points, width)
+        Preallocated array to store face indices for each point. A point
+        on a node is in every face that shares the node, which can be more
+        than n_max_face_nodes (6 faces on a triangle mesh).
     point : iterable of length 3
         Cartesian unit-vector of the query point.
     candidate_indices : np.ndarray, shape (k,)
@@ -190,12 +271,15 @@ def _set_faces_containing_point(
     n_hits : int
         Number of candidate faces that contain the point.
     """
+    width = result.shape[1]
     count = 0
     for k in range(candidate_indices.shape[0]):
         fidx = candidate_indices[k]
         nodes_idx = face_node_connectivity[fidx][: n_nodes_per_face[fidx]]
         if _point_in_face(point, nodes_idx, node_x, node_y, node_z):
-            result[i, count] = fidx
+            # Numba does not bounds-check, so never write past the row.
+            if count < width:
+                result[i, count] = fidx
             count += 1
     return count
 
@@ -210,6 +294,7 @@ def _batch_point_in_face(
     node_x: np.ndarray,
     node_y: np.ndarray,
     node_z: np.ndarray,
+    width: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Parallel entry-point: for each point, test all candidate faces in batch.
@@ -224,19 +309,20 @@ def _batch_point_in_face(
         Offsets into `flat_candidate_indices` marking each point’s slice.
     face_node_connectivity, n_nodes_per_face, node_x, node_y, node_z
         As in `_get_faces_containing_point`.
+    width : int
+        Number of result columns per point.
 
     Returns
     -------
-    results : np.ndarray, shape (n_points, max_candidates)
+    results : np.ndarray, shape (n_points, width)
         Each row lists face indices containing the corresponding point;
         unused entries are filled with `INT_FILL_VALUE`.
     counts : np.ndarray, shape (n_points,)
-        Number of valid face-hits per point.
+        Number of face hits per point. A count above ``width`` means the
+        row was truncated.
     """
     n_points = offsets.shape[0] - 1
-    results = np.full(
-        (n_points, face_node_connectivity.shape[1]), INT_FILL_VALUE, dtype=INT_DTYPE
-    )
+    results = np.full((n_points, width), INT_FILL_VALUE, dtype=INT_DTYPE)
     counts = np.zeros(n_points, dtype=INT_DTYPE)
 
     for i in prange(n_points):
@@ -371,6 +457,10 @@ def _point_in_face_query(
     if pts.ndim == 1:
         pts = pts[np.newaxis, :]
 
+    # The k-d tree radius and the predicate tolerances assume unit vectors.
+    norms = np.linalg.norm(pts, axis=1, keepdims=True)
+    pts = np.divide(pts, norms, out=pts.copy(), where=norms > 0)
+
     # Cull with k-d tree: a face can only contain a point if
     # the point is within max_face_radius of the face's center.
     kdt = source_grid._get_scipy_kd_tree()
@@ -409,13 +499,32 @@ def _point_in_face_query(
         )
 
     # Perform the batch winding‐number test
-    return _batch_point_in_face(
-        pts,
-        flat_cands,
-        offs,
+    grid_arrays = (
         source_grid.face_node_connectivity.values,
         source_grid.n_nodes_per_face.values,
         source_grid.node_x.values,
         source_grid.node_y.values,
         source_grid.node_z.values,
     )
+    width = source_grid.n_max_face_nodes
+    face_indices, counts = _batch_point_in_face(
+        pts, flat_cands, offs, *grid_arrays, width
+    )
+
+    # A point on a node can be in more faces than the row holds; re-run only
+    # those points with enough columns.
+    over = np.flatnonzero(counts > width)
+    if over.size:
+        wide = int(counts[over].max())
+        sub_cands = np.concatenate([flat_cands[offs[i] : offs[i + 1]] for i in over])
+        sub_offs = np.zeros(over.size + 1, dtype=np.int64)
+        np.cumsum(offs[over + 1] - offs[over], out=sub_offs[1:])
+        sub_indices, _ = _batch_point_in_face(
+            pts[over], sub_cands, sub_offs, *grid_arrays, wide
+        )
+        padded = np.full((counts.size, wide), INT_FILL_VALUE, dtype=INT_DTYPE)
+        padded[:, :width] = face_indices
+        padded[over] = sub_indices
+        face_indices = padded
+
+    return face_indices, counts

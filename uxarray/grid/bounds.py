@@ -34,7 +34,8 @@ _SNAP_TOL_DEG = 1e-4
 # Faces reaching past this latitude are checked for an enclosed pole.
 _POLAR_CAP_Z = math.sin(math.radians(80.0))
 
-# Face location codes used by _face_location_info.
+# Face location bit flags used by _face_location_info; a face reaching both
+# polar caps carries both.
 _FACE_LOC_LOCAL = 0
 _FACE_LOC_NORTH_POLAR = 1
 _FACE_LOC_SOUTH_POLAR = 2
@@ -65,7 +66,8 @@ def _face_location_info(face_vertices, polar_cap_z):
     Returns
     -------
     label : int
-        _FACE_LOC_LOCAL, _FACE_LOC_NORTH_POLAR, or _FACE_LOC_SOUTH_POLAR.
+        _FACE_LOC_LOCAL, or a bitwise OR of _FACE_LOC_NORTH_POLAR and
+        _FACE_LOC_SOUTH_POLAR for each polar cap the face reaches.
     z_min : float
     z_max : float
     """
@@ -100,15 +102,11 @@ def _face_location_info(face_vertices, polar_cap_z):
             z_max = max(z_max, z_ext)
             z_min = min(z_min, z_ext)
 
-    north_pole_candidate = z_max >= polar_cap_z
-    south_pole_candidate = z_min <= -polar_cap_z
-    local = not (north_pole_candidate or south_pole_candidate)
-
-    label = (
-        local * _FACE_LOC_LOCAL
-        + north_pole_candidate * _FACE_LOC_NORTH_POLAR
-        + (not north_pole_candidate and south_pole_candidate) * _FACE_LOC_SOUTH_POLAR
-    )
+    label = _FACE_LOC_LOCAL
+    if z_max >= polar_cap_z:
+        label |= _FACE_LOC_NORTH_POLAR
+    if z_min <= -polar_cap_z:
+        label |= _FACE_LOC_SOUTH_POLAR
     return label, z_min, z_max
 
 
@@ -218,7 +216,7 @@ def _generate_lat_lon_bounds_pole(face_vertices, label, z_min, z_max, snap_tol_d
     ----------
     face_vertices : np.ndarray, shape (n, 3)
     label : int
-        _FACE_LOC_NORTH_POLAR or _FACE_LOC_SOUTH_POLAR.
+        Bit flags from ``_face_location_info``; each flagged pole is tested.
     z_min, z_max : float
     snap_tol_deg : float
 
@@ -235,12 +233,12 @@ def _generate_lat_lon_bounds_pole(face_vertices, label, z_min, z_max, snap_tol_d
 
     north_loc = (
         _point_in_polygon_sphere(_NORTH_POLE, face_vertices)
-        if label == _FACE_LOC_NORTH_POLAR
+        if label & _FACE_LOC_NORTH_POLAR
         else _LOC_OUTSIDE
     )
     south_loc = (
         _point_in_polygon_sphere(_SOUTH_POLE, face_vertices)
-        if label == _FACE_LOC_SOUTH_POLAR
+        if label & _FACE_LOC_SOUTH_POLAR
         else _LOC_OUTSIDE
     )
 
@@ -275,13 +273,12 @@ def _generate_lat_lon_bounds_pole(face_vertices, label, z_min, z_max, snap_tol_d
     lat_min = snap_min * ep_lat_min + (1 - snap_min) * lat_min
 
     if north_loc != _LOC_OUTSIDE:
-        if north_loc == _LOC_INSIDE:
-            return lat_min, 90.0, 0.0, 360.0, True
-        return lat_min, 90.0, lon_min, lon_max, False
-
-    if south_loc == _LOC_INSIDE:
-        return -90.0, lat_max, 0.0, 360.0, True
-    return -90.0, lat_max, lon_min, lon_max, False
+        lat_max = 90.0
+    if south_loc != _LOC_OUTSIDE:
+        lat_min = -90.0
+    if north_loc == _LOC_INSIDE or south_loc == _LOC_INSIDE:
+        return lat_min, lat_max, 0.0, 360.0, True
+    return lat_min, lat_max, lon_min, lon_max, False
 
 
 @njit(cache=True, parallel=True)

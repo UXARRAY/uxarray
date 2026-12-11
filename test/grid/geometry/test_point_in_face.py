@@ -77,3 +77,26 @@ def test_point_outside_close():
     grid = ux.Grid.from_face_vertices(vertices_lonlat, latlon=True)
 
     assert not _point_in_face_from_grid(point, grid, fidx=0)
+
+
+@pytest.mark.parametrize("scale", [0.5, 2.0, 6.371e6])
+def test_get_faces_containing_point_normalizes_queries(gridpath, scale):
+    """Cartesian queries off the unit sphere are projected onto it first."""
+    grid = ux.open_grid(gridpath("mpas", "QU", "480", "grid.nc"))
+    n = 200
+    points = np.c_[grid.face_x.values, grid.face_y.values, grid.face_z.values][:n]
+    face_indices, counts = grid.get_faces_containing_point(points=points * scale)
+    assert all(i in face_indices[i, : counts[i]] for i in range(n))
+
+
+def test_get_faces_containing_point_on_nodes_shared_by_many_faces(gridpath):
+    """A node shared by more faces than n_max_face_nodes returns all of them."""
+    grid = ux.open_grid(gridpath("icon", "R02B04", "icon_grid_0010_R02B04_G.nc"))
+    points = np.c_[grid.node_x.values, grid.node_y.values, grid.node_z.values]
+    face_indices, counts = grid.get_faces_containing_point(points=points)
+    expected = grid.node_face_connectivity.values
+    n_expected = (expected != INT_FILL_VALUE).sum(axis=1)
+    assert n_expected.max() > grid.n_max_face_nodes
+    nt.assert_array_equal(counts, n_expected)
+    for i in range(grid.n_node):
+        assert set(face_indices[i, : counts[i]]) == set(expected[i, : n_expected[i]])
