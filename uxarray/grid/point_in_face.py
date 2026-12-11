@@ -60,12 +60,12 @@ def _point_in_face(
     ----------
     point : iterable of length 3
         3D unit-vector of the query point on the unit sphere.
-    nodes_idx : np.ndarray, shape (n_nodes,)
+    nodes_idx : np.ndarray, shape (n_nodes_in_this_face,)
         Node indices (within node_x, node_y, node_z) for precisely all nodes in this face.
         Likely from `face_node_connectivity[fidx][:n_nodes_per_face[fidx]]`.
-    node_x, node_y, node_z : np.ndarray, shape (n_nodes,)
+    node_x, node_y, node_z : np.ndarray, shape (n_nodes_total,)
         Cartesian coordinates of all nodes.
-        (This method uses the values at indices indicated by nodes_idx.)
+        (This method only uses the values at indices indicated by nodes_idx.)
 
     Returns
     -------
@@ -79,7 +79,7 @@ def _point_in_face(
     # simply asking to provide a single array of x, y, z coordinates for all nodes;
     # the former avoids any need to create a tiny numpy array to store the coordinates.
 
-    n_nodes = len(nodes_idx)
+    n_nodes = len(nodes_idx)  # number of nodes in this face
     max_i_node = n_nodes - 1
 
     # Check for an exact hit with any of the corner nodes

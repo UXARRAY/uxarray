@@ -77,6 +77,12 @@ def _numba_sqrt3(u):
     return np.sqrt(u[0]), np.sqrt(u[1]), np.sqrt(u[2])
 
 
+@njit(cache=True)
+def _numba_abs3(u):
+    """component-wise absolute value of 3-vector; returns (abs(u[0]), abs(u[1]), abs(u[2]))"""
+    return abs(u[0]), abs(u[1]), abs(u[2])
+
+
 # ------- vector arithmetic ------- #
 
 
