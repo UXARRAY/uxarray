@@ -41,6 +41,8 @@ def open_grid(
     grid_filename_or_obj: str | os.PathLike[Any] | dict | xr.Dataset,
     chunks=None,
     use_dual: bool = False,
+    *,
+    return_chunks=False,
     **kwargs: dict[str, Any],
 ):
     """Constructs and returns a ``Grid`` from a grid file.
@@ -48,9 +50,13 @@ def open_grid(
     Parameters
     ----------
     grid_filename_or_obj : str | os.PathLike[Any] | dict | xr.dataset
-        Strings and Path objects are interpreted as a path to a grid file. Xarray Datasets assume that
-        each member variable is in the UGRID conventions and will be used to create a ``ux.Grid``. Similarly, a dictionary
-        containing UGRID variables can be used to create a ``ux.Grid``
+        Specifies the unstructured grid topology.
+        Strings and Path objects are interpreted as a path to a grid file.
+        Most files are opened via ``xr.open_dataset(..., **kwargs)``.
+        Files with special extensions (".shp" or ".geojson") use ``geopandas.read_file`` instead,
+        and reject additional kwargs; see also ``Grid.from_file``.
+        Dictionaries and xarray Datasets assume that each variable is in the UGRID conventions,
+        and will be used to create a ``ux.Grid``.
     chunks : int, dict, 'auto' or None, default: None
         If provided, used to load the grid into dask arrays.
 
@@ -66,11 +72,15 @@ def open_grid(
         See dask chunking for more details.
     use_dual : bool, optional
         Specify whether to use the primal (use_dual=False) or dual (use_dual=True) mesh if the file type is MPAS
+    return_chunks : bool, default=False
+        Whether to also return chunks. If True, returns ``(grid, chunks)``,
+        with ``chunks`` usually equivalent to the input ``chunks``,
+        but possibly corrected to match the grid's dimensions.
     merge_coincident_nodes : bool, default=True
-        Passed through ``**kwargs`` for dataset and file inputs. Set to False to
-        preserve original node connectivity, including faces that would acquire
-        nonconsecutive repeated corners after merging. Dual construction still
-        rejects referenced duplicates.
+        Passed through ``**kwargs`` for dataset and file inputs, except for geopandas files
+        (where it is silently ignored). Set to False to preserve original node connectivity,
+        including faces that would acquire nonconsecutive repeated corners after merging.
+        Dual construction still rejects referenced duplicates.
     **kwargs
         Additional arguments passed on to ``xarray.open_dataset``.
         Refer to the :func:`xarray docs <xarray.open_dataset>`
@@ -96,19 +106,40 @@ def open_grid(
 
     >>> uxgrid = ux.open_grid(grid_path, chunks=-1)
     """
-    # Handle chunk-related kwargs first.
-    data_chunks = kwargs.pop("data_chunks", None)
-    if data_chunks is not None:
-        chunks = match_chunks_to_ugrid(grid_filename_or_obj, data_chunks)
-    elif chunks is not None:
+    # The actual input value for the chunk_grid kwarg:
+    _chunk_grid = kwargs.pop("chunk_grid", True)
+    # Whether to do any chunking:
+    _chunking = chunks is not None and _chunk_grid
+
+    # geopandas bookkeeping (must handle this before match_chunks_to_ugrid(),
+    # which calls xr.open_dataset on the file and fails for geopandas files)
+    is_geopandas_file = (
+        isinstance(grid_filename_or_obj, (str, os.PathLike))
+        and os.path.splitext(grid_filename_or_obj)[1].lower()
+        in Grid._GEOPANDAS_FILE_EXTENSIONS
+    )
+    if is_geopandas_file:
+        # crash if any unsupported-for-geopandas kwargs were provided.
+        # (intentionally silently ignore merge_coincident_nodes; see docstring)
+        kwargs.pop("merge_coincident_nodes", None)
+        # special case for chunks/chunk_grid kwargs: ignore if values imply no chunking.
+        _got_kw = list(kwargs.keys()) + (["chunks"] if _chunking else [])
+        # generic kw handling
+        if len(_got_kw) > 0:
+            errmsg = (
+                f"open_grid() for geopandas files (extension one of: {set(Grid._GEOPANDAS_FILE_EXTENSIONS)}) "
+                f"got unexpected keyword argument(s) {_got_kw!r}, when"
+            )
+            if _chunking:
+                errmsg += " chunk_grid=True, chunks is not None, and"
+            errmsg += " filepath={grid_filename_or_obj!r}."
+            raise TypeError(errmsg)
+
+    # kwargs bookkeeping
+    if chunks is not None and not is_geopandas_file:
         chunks = match_chunks_to_ugrid(grid_filename_or_obj, chunks)
-
-    return_chunks = kwargs.pop("return_chunks", False)
-    chunk_grid = kwargs.pop("chunk_grid", chunks is not None)
-    grid_chunks = chunks if chunk_grid else None
+    grid_chunks = chunks if _chunking else None
     merge_coincident_nodes = kwargs.pop("merge_coincident_nodes", True)
-
-    grid = None
 
     # Special case for FESOM2 ASCII Dataset (stored as a directory)
     if isinstance(grid_filename_or_obj, (str, os.PathLike)) and os.path.isdir(
@@ -128,6 +159,15 @@ def open_grid(
                 "open_grid(directory) expects FESOM2 ASCII dataset with 'nod2d.out' and 'elem2d.out' files, but "
                 f"got directory={os.path.abspath(grid_filename_or_obj)!r}, which is missing {' and '.join(_missing)}."
             )
+
+    elif is_geopandas_file:
+        # Use geopandas backend to read from file
+        if not os.path.exists(grid_filename_or_obj):
+            # (explicit FileNotFoundError instead of pyogrio.errors.DataSourceError)
+            raise FileNotFoundError(
+                f"No such file or directory: {os.path.abspath(grid_filename_or_obj)!r}"
+            )
+        grid = Grid.from_file(grid_filename_or_obj, backend="geopandas")
 
     elif isinstance(grid_filename_or_obj, dict):
         # Unpack the dictionary and construct a grid from topology
