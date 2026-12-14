@@ -6,7 +6,7 @@ import uxarray as ux
 from uxarray.constants import INT_FILL_VALUE
 
 
-@pytest.mark.parametrize("chunks", [None, {}])
+@pytest.mark.parametrize("chunks", [None, {}, {"grid_size": 1}])
 def test_scrip_decoded_padding_is_not_a_face_corner(tmp_path, chunks):
     fill = 1e20
     dataset = xr.Dataset(
@@ -30,7 +30,10 @@ def test_scrip_decoded_padding_is_not_a_face_corner(tmp_path, chunks):
     path = tmp_path / "padded.nc"
     dataset.to_netcdf(path)
     grid = ux.open_grid(path, chunks=chunks)
-    assert grid.face_node_connectivity.values[1, -1] == INT_FILL_VALUE
+    conn = np.asarray(grid.face_node_connectivity.values)
+    assert conn[1, -1] == INT_FILL_VALUE
+    # A leftover -1 would be a valid index that wraps to the last node
+    assert ((conn >= 0) | (conn == INT_FILL_VALUE)).all()
     np.testing.assert_array_equal(grid.n_nodes_per_face.values, [4, 3])
     assert np.isfinite(grid.face_areas.values).all()
     if chunks is not None:

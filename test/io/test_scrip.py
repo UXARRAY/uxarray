@@ -497,40 +497,6 @@ def test_collapse_repeated_corners_dask_matches_eager():
     nt.assert_array_equal(lazy.compute(), _collapse_repeated_corners(face_nodes))
 
 
-@pytest.mark.parametrize("chunks", [None, {"grid_size": 1}])
-def test_read_legacy_nan_padded_scrip(tmp_path, chunks):
-    """Files written before the encoder fix pad short faces with NaN corners.
-
-    Those corners must come back as fill, never as a node index: a stray -1
-    would wrap to the last node instead of raising.
-    """
-    nan = np.nan
-    path = tmp_path / "legacy_nan_padded.scrip.nc"
-    xr.Dataset(
-        {
-            "grid_corner_lon": (
-                ("grid_size", "grid_corners"),
-                [[0.0, 10.0, 10.0, 0.0], [10.0, 20.0, 10.0, nan]],
-            ),
-            "grid_corner_lat": (
-                ("grid_size", "grid_corners"),
-                [[0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 10.0, nan]],
-            ),
-            "grid_center_lon": (("grid_size",), [5.0, 13.3]),
-            "grid_center_lat": (("grid_size",), [5.0, 3.3]),
-            "grid_imask": (("grid_size",), np.ones(2, dtype="i4")),
-        }
-    ).to_netcdf(path)
-
-    kwargs = {} if chunks is None else {"chunks": chunks}
-    grid = ux.open_grid(path, **kwargs)
-    conn = np.asarray(grid.face_node_connectivity.values)
-
-    assert conn[1, 3] == INT_FILL_VALUE
-    assert ((conn >= 0) | (conn == INT_FILL_VALUE)).all()
-    nt.assert_array_equal(grid.n_nodes_per_face.values, [4, 3])
-
-
 def test_scrip_load_is_deterministic():
     """Ensure loading the same SCRIP grid file repeatedly does not change results.
     Regression test for issue #1738.
