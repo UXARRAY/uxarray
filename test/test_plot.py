@@ -11,6 +11,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import cartopy.crs as ccrs
 
+from uxarray.grid.geometry import _central_longitude_of
+
+
 def test_topology(gridpath):
     """Tests execution on Grid elements."""
     uxgrid = ux.open_grid(gridpath("mpas", "QU", "oQU480.231010.nc"))
@@ -343,8 +346,6 @@ def test_central_longitude_of_handles_cartopy_026_platecarree():
     call that defaulted to PlateCarree. Stub the params rather than branching on
     the installed cartopy, so both layouts stay covered on either version.
     """
-    from uxarray.grid.geometry import _central_longitude_of
-
     class _FakeProjection:
         def __init__(self, params):
             self.proj4_params = params
@@ -364,8 +365,6 @@ def test_central_longitude_of_handles_cartopy_026_platecarree():
 
 def test_central_longitude_of_utm_and_europp():
     """UTM-based projections only carry a zone; use its central meridian."""
-    from uxarray.grid.geometry import _central_longitude_of
-
     assert _central_longitude_of(ccrs.UTM(zone=1)) == -177.0
     assert _central_longitude_of(ccrs.UTM(zone=33, southern_hemisphere=True)) == 15.0
     # EuroPP is UTM zone 32
@@ -375,8 +374,6 @@ def test_central_longitude_of_utm_and_europp():
 def test_central_longitude_of_matches_cartopy_projections():
     """Every projection that accepts ``central_longitude`` reports it back,
     without falling back to the 0.0 default."""
-    from uxarray.grid.geometry import _central_longitude_of
-
     checked = 0
     for name in dir(ccrs):
         cls = getattr(ccrs, name)
@@ -404,8 +401,6 @@ def test_central_longitude_of_matches_cartopy_projections():
 def test_central_longitude_of_projections_without_central_longitude():
     """Projections that do not accept ``central_longitude`` (skipped by the
     test above) either report a known value or warn and fall back to 0.0."""
-    from uxarray.grid.geometry import _central_longitude_of
-
     # Central meridian is recorded as ``lon_0`` or derived from the UTM zone
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
@@ -423,8 +418,6 @@ def test_central_longitude_of_projections_without_central_longitude():
 def test_central_longitude_of_named_prime_meridian():
     """A non-numeric ``pm`` (e.g. ``paris``) cannot be read as a longitude, so
     it is skipped and the lookup warns and falls back to 0.0."""
-    from uxarray.grid.geometry import _central_longitude_of
-
     class _FakeProjection:
         def __init__(self):
             self.proj4_params = {"proj": "latlong", "pm": "paris"}
