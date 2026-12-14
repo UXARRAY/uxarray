@@ -74,12 +74,20 @@ def test_get_zonal_faces_weight_at_constLat_equator():
 
     nt.assert_array_almost_equal(weights, expected_weights, decimal=3)
 
-    # A error will be raise if we don't set is_latlonface=True since the face_2 will be concave if
-    # It's edges are all GCA
-    with pytest.raises(ValueError):
+    # face_1 lies entirely south of the equator, so a latitude of 20 degrees north
+    # does not cross it and it is not a valid candidate face
+    with pytest.raises(ValueError, match="Found 0 intersections"):
         _zonal_face_weights_robust(np.array([
             face_0_edge_nodes, face_1_edge_nodes, face_2_edge_nodes
-        ]), np.deg2rad(20), latlon_bounds)
+        ]), np.sin(np.deg2rad(20)), latlon_bounds[:3])
+
+
+@pytest.mark.parametrize("latitude_cart", [0.5, 1.0, -1.0])
+def test_zonal_face_weights_robust_no_candidate_faces(latitude_cart):
+    weights = _zonal_face_weights_robust(
+        np.empty((0, 4, 2, 3)), latitude_cart, np.empty((0, 2, 2))
+    )
+    assert weights.shape == (0,)
 
 
 def test_get_zonal_faces_weight_at_constLat_regular():

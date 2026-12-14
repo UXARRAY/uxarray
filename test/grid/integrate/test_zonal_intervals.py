@@ -6,7 +6,11 @@ import pytest
 import uxarray as ux
 from uxarray.constants import ERROR_TOLERANCE, INT_FILL_VALUE
 from uxarray.grid.coordinates import _lonlat_rad_to_xyz
-from uxarray.grid.integrate import _get_zonal_face_interval, _process_overlapped_intervals
+from uxarray.grid.integrate import (
+    _get_zonal_face_interval,
+    _lon_rad_from_xyz,
+    _process_overlapped_intervals,
+)
 
 
 def test_get_zonal_face_interval():
@@ -229,8 +233,9 @@ def test_process_overlapped_intervals_overlap_and_gap():
     }
 
     # Process intervals
+    # Two spare face slots, which must get no contribution
     overlap_contributions, total_length = _process_overlapped_intervals(
-        starts, ends, face_indices, len(expected_overlap_contributions)
+        starts, ends, face_indices, len(expected_overlap_contributions) + 2
     )
 
     # Assertions
@@ -241,8 +246,8 @@ def test_process_overlapped_intervals_overlap_and_gap():
         assert abs(overlap_contributions[face_idx] - expected_value) < 1e-10, \
             f"Mismatch for face_index {face_idx}: expected {expected_value}, got {overlap_contributions[face_idx]}"
 
-    # Check that we have all expected face indices
-    assert len(overlap_contributions) == len(expected_overlap_contributions), \
+    # Check that exactly the expected faces contribute
+    assert set(np.flatnonzero(overlap_contributions)) == set(expected_overlap_contributions), \
         "Mismatch in face indices"
 
     # Check total contributions sum matches total length
@@ -292,8 +297,9 @@ def test_process_overlapped_intervals_antimeridian():
     }
 
     # Process intervals
+    # Two spare face slots, which must get no contribution
     overlap_contributions, total_length = _process_overlapped_intervals(
-        starts, ends, face_indices, len(expected_overlap_contributions)
+        starts, ends, face_indices, len(expected_overlap_contributions) + 2
     )
 
     # Assert total length
@@ -305,9 +311,30 @@ def test_process_overlapped_intervals_antimeridian():
         assert abs(overlap_contributions[face_idx] - expected_value) < 1e-10, \
             f"Mismatch for face_index {face_idx}: expected {expected_value}, got {overlap_contributions[face_idx]}"
 
-    # Verify all expected face indices are present
-    assert len(overlap_contributions) == len(expected_overlap_contributions), \
+    # Verify that exactly the expected faces contribute
+    assert set(np.flatnonzero(overlap_contributions)) == set(expected_overlap_contributions), \
         "Mismatch in face indices"
+
+
+@pytest.mark.parametrize("face_indices", [[0, 2], [-1, 0]])
+def test_process_overlapped_intervals_face_index_out_of_range(face_indices):
+    starts = np.array([0.0, 1.0])
+    ends = np.array([1.0, 2.0])
+    with pytest.raises(ValueError, match="face_indices must lie in"):
+        _process_overlapped_intervals(starts, ends, np.array(face_indices), 2)
+
+
+def test_process_overlapped_intervals_length_mismatch():
+    with pytest.raises(ValueError, match="same length"):
+        _process_overlapped_intervals(
+            np.array([0.0, 1.0]), np.array([1.0]), np.array([0, 1]), 2
+        )
+
+
+def test_lon_rad_from_xyz_negative_zero():
+    # atan2 keeps the sign of -0.0; the longitude should be +0.0 like `_xyz_to_lonlat_rad`
+    lon = _lon_rad_from_xyz(1.0, -0.0, 0.0)
+    assert lon == 0.0 and not np.signbit(lon)
 
 
 def test_get_zonal_face_interval_pole():

@@ -43,9 +43,12 @@ def _zonal_face_weights_robust(
     weights : np.ndarray
         Shape (n_faces,), the weight of each candidate face as a fraction of the
         total length of intersection. All NaN when every candidate face is only
-        touched by the latitude, matching `_zonal_face_weights`.
+        touched by the latitude, matching `_zonal_face_weights`. Empty when there
+        are no candidate faces.
     """
     n_faces = len(faces_edges_cart_candidate)
+    if n_faces == 0:
+        return np.empty(0)
 
     # Special case: latitude_cart close to +1 or -1 (near poles)
     if np.isclose(abs(latitude_cart), 1, atol=ERROR_TOLERANCE):
@@ -189,11 +192,25 @@ def _process_overlapped_intervals(
                where overlapping segments are weighted equally among active faces
         - float: The total length of all intervals considering their overlaps
     """
+    starts = np.asarray(starts, dtype=np.float64)
+    ends = np.asarray(ends, dtype=np.float64)
+    face_indices = np.asarray(face_indices, dtype=np.int64)
+
+    # The Numba kernel does no bounds checking, so bad input would read or write
+    # outside its arrays instead of raising
+    if not (starts.shape == ends.shape == face_indices.shape and starts.ndim == 1):
+        raise ValueError(
+            "starts, ends and face_indices must be 1-D arrays of the same length, "
+            f"got shapes {starts.shape}, {ends.shape} and {face_indices.shape}."
+        )
+    if face_indices.size and (face_indices.min() < 0 or face_indices.max() >= n_faces):
+        raise ValueError(
+            f"face_indices must lie in [0, {n_faces}), got values from "
+            f"{face_indices.min()} to {face_indices.max()}."
+        )
+
     overlap_contributions, total_length, bad_row = _overlap_sweep_numba(
-        np.asarray(starts, dtype=np.float64),
-        np.asarray(ends, dtype=np.float64),
-        np.asarray(face_indices, dtype=np.int64),
-        n_faces,
+        starts, ends, face_indices, n_faces
     )
     if bad_row >= 0:
         raise ValueError(
@@ -298,10 +315,8 @@ def _lon_rad_from_xyz(x, y, z):
     if abs(z_norm) > 1.0 - ERROR_TOLERANCE:
         return 0.0
 
-    lon = math.atan2(y_norm, x_norm)
-    if lon < 0.0:
-        lon += 2.0 * np.pi
-    return lon
+    # Python's float modulo matches `np.mod`, including mapping -0.0 to 0.0
+    return math.atan2(y_norm, x_norm) % (2.0 * np.pi)
 
 
 @njit(cache=True)
