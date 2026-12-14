@@ -9,6 +9,7 @@ import warnings
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import pyproj.exceptions
 import cartopy.crs as ccrs
 
 from uxarray.grid.geometry import _central_longitude_of
@@ -410,7 +411,16 @@ def test_central_longitude_of_projections_without_central_longitude():
         assert _central_longitude_of(ccrs.UTM(zone=10)) == -123.0
 
     # No central longitude recorded at all: warn and assume 0.0
-    for proj in (ccrs.LambertZoneII(), ccrs.Spilhaus()):
+    no_cl_projs = [ccrs.LambertZoneII()]
+    try:
+        spilhaus = ccrs.Spilhaus()
+    except pyproj.exceptions.CRSError:
+        # Spilhaus was introduced in PROJ 9.6.0, so it doesn't exist for older pyproj.
+        # If can't create spilhaus in this environment, there's no need to test against it.
+        pass
+    else:
+        no_cl_projs.append(spilhaus)
+    for proj in no_cl_projs:
         with pytest.warns(UserWarning, match="Could not determine the central longitude"):
             assert _central_longitude_of(proj) == 0.0
 
