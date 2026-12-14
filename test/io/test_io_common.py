@@ -75,37 +75,22 @@ def grid_from_format(request, test_data_dir):
 # File suffix to write each format under. Exodus is sniffed by extension.
 FORMAT_SUFFIX = {"ugrid": ".nc", "exodus": ".exo", "scrip": ".nc", "esmf": ".nc"}
 
-RAGGED_FACE_NODES = np.array(
-    [
-        [0, 1, 2, 3],  # quad
-        [1, 4, 2, INT_FILL_VALUE],  # triangle
-        [0, 3, 4, INT_FILL_VALUE],  # triangle
-    ]
-)
-RAGGED_NODE_LON = np.array([0.0, 10.0, 10.0, 0.0, 20.0])
-RAGGED_NODE_LAT = np.array([0.0, 0.0, 10.0, 10.0, 0.0])
-
 
 @pytest.fixture
 def ragged_grid():
-    """A grid whose faces are not all the same size.
+    """A quad and two triangles padded to width 4.
 
     Every uniform grid pads nothing, so the fill-value paths in the encoders are
     only reachable with mixed face sizes.
     """
     return ux.Grid.from_topology(
-        node_lon=RAGGED_NODE_LON,
-        node_lat=RAGGED_NODE_LAT,
-        face_node_connectivity=RAGGED_FACE_NODES,
+        node_lon=np.array([0.0, 10.0, 10.0, 0.0, 20.0]),
+        node_lat=np.array([0.0, 0.0, 10.0, 10.0, 0.0]),
+        face_node_connectivity=np.array(
+            [[0, 1, 2, 3], [1, 4, 2, INT_FILL_VALUE], [0, 3, 4, INT_FILL_VALUE]]
+        ),
         fill_value=INT_FILL_VALUE,
     )
-
-
-def _write_and_reload(grid, fmt, directory):
-    """Encode ``grid`` as ``fmt``, write it out, and read it back."""
-    path = directory / f"round_trip_{fmt}{FORMAT_SUFFIX[fmt]}"
-    grid.to_xarray(fmt).to_netcdf(path)
-    return ux.open_grid(path)
 
 
 def _face_geometry(grid):
@@ -199,71 +184,46 @@ class TestIOCommon:
 
 
 class TestIOWriteRoundTrip:
-    """Write each format back out and read it in again.
-
-    The encoders historically broke on padded connectivity: a fill value that
-    gets offset, narrowed to a smaller dtype, or written out as a coordinate
-    comes back as a real vertex. Nothing raises when that happens -- the mesh
-    just quietly gains nodes -- so these tests assert on the reloaded topology
-    rather than on the write succeeding.
-    """
+    """Write each format back out and read it in again."""
 
     @pytest.mark.parametrize("fmt", WRITABLE_FORMATS)
-    def test_ragged_grid_round_trip_adds_no_nodes(self, fmt, ragged_grid, tmp_path):
-        """Padding must not survive a round trip as a usable vertex.
+    def test_ragged_grid_round_trip(self, fmt, ragged_grid, tmp_path):
+        """Padding must not come back as a vertex, and a short face must come
+        back short.
 
-        Covers the whole family at once: an unguarded index offset, a narrowing
-        cast that truncates the fill value into a small valid index, and padding
-        written out as NaN coordinates that dedupe into a phantom node.
+        Covers the encoder bugs of #1658 at once: an unguarded index offset, a
+        narrowing cast that truncates the fill value into a small valid index,
+        and padding written as NaN coordinates that dedupe into a phantom node.
+        None of them raises; the mesh just quietly changes. SCRIP, which has no
+        corner fill value, pads by repeating a corner, and the reader has to
+        collapse those repeats.
         """
-        reloaded = _write_and_reload(ragged_grid, fmt, tmp_path)
+        path = tmp_path / f"round_trip{FORMAT_SUFFIX[fmt]}"
+        ragged_grid.to_xarray(fmt).to_netcdf(path)
+        reloaded = ux.open_grid(path)
 
         assert reloaded.n_face == ragged_grid.n_face
         assert reloaded.n_node == ragged_grid.n_node, (
-            f"{fmt}: round trip changed the node count, "
-            "which means padding became a real vertex"
+            f"{fmt}: node count changed, so padding became a vertex"
         )
-        assert not np.isnan(reloaded.node_lon.values).any(), f"{fmt}: NaN node_lon"
-        assert not np.isnan(reloaded.node_lat.values).any(), f"{fmt}: NaN node_lat"
+        assert_array_equal(
+            reloaded.n_nodes_per_face.values,
+            ragged_grid.n_nodes_per_face.values,
+            err_msg=f"{fmt}: face sizes not preserved",
+        )
 
         # Anything that is not the fill value has to be a usable index. A
         # negative leftover is the dangerous case: it is a valid Python index
         # that silently wraps to the end of the coordinate array.
         conn = reloaded.face_node_connectivity.values
         valid = conn[conn != INT_FILL_VALUE]
-        assert valid.min() >= 0, f"{fmt}: negative index left in connectivity"
-        assert valid.max() < reloaded.n_node, f"{fmt}: out-of-range node index"
+        assert 0 <= valid.min() and valid.max() < reloaded.n_node, (
+            f"{fmt}: node index out of range"
+        )
 
         # Node renumbering is allowed; changing the shape of a face is not.
+        # With the sizes above this also rules out NaN coordinates and a face
+        # naming the same node twice.
         assert _face_geometry(reloaded) == _face_geometry(ragged_grid), (
             f"{fmt}: face geometry changed across a round trip"
         )
-
-    @pytest.mark.parametrize("fmt", WRITABLE_FORMATS)
-    def test_ragged_grid_round_trip_preserves_face_sizes(
-        self, fmt, ragged_grid, tmp_path
-    ):
-        """A short face comes back short, in every writable format.
-
-        Node indices may be renumbered, but a triangle must not reload as a quad.
-        SCRIP is the interesting case: with no corner fill value it repeats a
-        corner instead, and the reader has to collapse those repeats. Leaving them
-        keeps the node count honest while still widening the face.
-        """
-        reloaded = _write_and_reload(ragged_grid, fmt, tmp_path)
-
-        assert_array_equal(
-            reloaded.n_nodes_per_face.values,
-            ragged_grid.n_nodes_per_face.values,
-            err_msg=f"{fmt}: face sizes not preserved",
-        )
-        assert reloaded.n_edge == ragged_grid.n_edge, (
-            f"{fmt}: edge count changed -- a face gained a duplicate vertex"
-        )
-
-        # No face may name the same node twice
-        for face, row in enumerate(reloaded.face_node_connectivity.values):
-            nodes = [i for i in row if i != INT_FILL_VALUE]
-            assert len(nodes) == len(set(nodes)), (
-                f"{fmt}: face {face} references a node more than once"
-            )

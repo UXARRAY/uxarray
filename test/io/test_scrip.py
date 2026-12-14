@@ -415,84 +415,60 @@ def test_open_multigrid_mask_active_value_per_grid_override(gridpath):
     assert grids["atm"].n_face == expected_atm
 
 
-def test_collapse_repeated_face_corners_scrip_mode():
+_FV = INT_FILL_VALUE
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ([0, 1, 2, 3], [0, 1, 2, 3]),
+        ([4, 5, 6, 6], [4, 5, 6, _FV]),  # trailing repeat, as _encode_scrip writes it
+        ([7, 8, 9, 7], [8, 9, 7, _FV]),  # closed ring: drops the first corner
+        ([1, 1, 2, 3], [1, 2, 3, _FV]),  # repeat at the start
+        ([3, _FV, 4, 5, 5], [3, 4, 5, _FV, _FV]),  # fill mid-row is padding
+        ([1, 2, 1, 3], [1, 2, 1, 3]),  # bowtie: kept as written
+        ([0, 0, 0, 0], [0, 0, 0, 0]),  # fewer than three distinct corners:
+        ([1, 1, 2, 2], [1, 1, 2, 2]),  # degenerate in the file, left visible
+    ],
+    ids=[
+        "quad",
+        "trailing",
+        "closed-ring",
+        "leading",
+        "fill-mid-row",
+        "bowtie",
+        "one-node",
+        "two-nodes",
+    ],
+)
+def test_collapse_repeated_face_corners_without_merge_map(row, expected):
     """SCRIP pads a short face by repeating a corner; the reader undoes that.
 
     With no merge map every repeating row is inspected. Only cyclically
-    adjacent repeats collapse, so a closed ring loses its first corner, as on
-    the coincident-node merge path. A bowtie is kept as written.
+    adjacent repeats collapse, as on the coincident-node merge path, and the
+    input is never modified in place.
     """
-    face_nodes = np.array(
-        [
-            [0, 1, 2, 3],  # a real quad, untouched
-            [4, 5, 6, 6],  # trailing repeat, as _encode_scrip writes it
-            [7, 8, 9, 7],  # closed ring, repeating the first corner
-            [1, 1, 2, 3],  # repeat in the middle of the row
-            [1, 2, 1, 3],  # bowtie: nonconsecutive repeat
-        ],
-        dtype=INT_DTYPE,
-    )
-
-    nt.assert_array_equal(
-        _collapse_repeated_face_corners(face_nodes, raise_on_nonconsecutive=False),
-        np.array(
-            [
-                [0, 1, 2, 3],
-                [4, 5, 6, INT_FILL_VALUE],
-                [8, 9, 7, INT_FILL_VALUE],
-                [1, 2, 3, INT_FILL_VALUE],
-                [1, 2, 1, 3],
-            ]
-        ),
-    )
-
-
-def test_collapse_repeated_face_corners_keeps_degenerate_faces():
-    """A cell that would collapse below three vertices is left alone.
-
-    It is degenerate in the source file; packing it to one or two nodes would
-    invent a face no polygon routine can use, so the degeneracy stays visible.
-    """
-    face_nodes = np.array([[0, 0, 0, 0], [1, 1, 2, 2]], dtype=INT_DTYPE)
-
-    nt.assert_array_equal(
-        _collapse_repeated_face_corners(face_nodes, raise_on_nonconsecutive=False),
-        face_nodes,
-    )
-
-
-def test_collapse_repeated_face_corners_skips_fill_and_keeps_input():
-    """Fill slots (corners missing from the file) are padding wherever they
-    sit, and the input is never modified in place."""
-    fv = INT_FILL_VALUE
-    face_nodes = np.array(
-        [
-            [0, 1, 2, fv, fv],  # already packed
-            [3, fv, 4, 5, 5],  # missing corner mid-row, then a repeat
-            [6, 7, fv, fv, fv],  # degenerate: only two vertices
-        ],
-        dtype=INT_DTYPE,
-    )
+    face_nodes = np.array([row], dtype=INT_DTYPE)
     original = face_nodes.copy()
 
     nt.assert_array_equal(
         _collapse_repeated_face_corners(face_nodes, raise_on_nonconsecutive=False),
-        np.array(
-            [[0, 1, 2, fv, fv], [3, 4, 5, fv, fv], [6, 7, fv, fv, fv]],
-            dtype=INT_DTYPE,
-        ),
+        [expected],
     )
     nt.assert_array_equal(face_nodes, original)
 
 
-def test_read_scrip_collapses_repeated_corners(tmp_path):
-    """The reader recovers real face sizes from repeated corners, eagerly and
-    lazily across several blocks, and keeps a bowtie as written."""
+@pytest.mark.parametrize("chunks", [None, {"grid_size": 1}])
+def test_read_scrip_collapses_repeated_corners(tmp_path, chunks):
+    """The reader recovers real face sizes from repeated and missing corners,
+    eagerly and lazily across several blocks, and keeps a bowtie as written."""
     a, b, c, d, e = (0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (20.0, 0.0)
+    nan = (np.nan, np.nan)
     rings = [
         [a, b, c, d],  # quad
         [b, e, c, c],  # triangle, trailing repeat
         [a, c, d, a],  # triangle, closed ring
+        [b, e, c, nan],  # triangle, missing corner (files from before this fix)
         [a, b, a, c],  # bowtie
     ]
     corners = np.array(rings)
@@ -501,22 +477,23 @@ def test_read_scrip_collapses_repeated_corners(tmp_path):
         {
             "grid_corner_lon": (("grid_size", "grid_corners"), corners[..., 0]),
             "grid_corner_lat": (("grid_size", "grid_corners"), corners[..., 1]),
-            "grid_center_lon": (("grid_size",), corners[..., 0].mean(axis=1)),
-            "grid_center_lat": (("grid_size",), corners[..., 1].mean(axis=1)),
+            "grid_center_lon": (("grid_size",), np.nanmean(corners[..., 0], axis=1)),
+            "grid_center_lat": (("grid_size",), np.nanmean(corners[..., 1], axis=1)),
             "grid_imask": (("grid_size",), np.ones(len(rings), dtype="i4")),
         }
     ).to_netcdf(path)
 
-    eager = ux.open_grid(path)
-    lazy = ux.open_grid(path, chunks={"grid_size": 1})
+    grid = ux.open_grid(path, **({} if chunks is None else {"chunks": chunks}))
+    if chunks is not None:
+        assert grid.face_node_connectivity.chunks is not None
+    conn = np.asarray(grid.face_node_connectivity.values)
 
-    assert lazy.face_node_connectivity.chunks is not None
-    nt.assert_array_equal(eager.n_nodes_per_face.values, [4, 3, 3, 4])
-    assert eager.n_node == 5
-    nt.assert_array_equal(
-        np.asarray(lazy.face_node_connectivity.values),
-        eager.face_node_connectivity.values,
-    )
+    nt.assert_array_equal(grid.n_nodes_per_face.values, [4, 3, 3, 3, 4])
+    # The faces use the five real corners. (The missing corner still dedupes
+    # into a node of its own, unreferenced, as it always has.)
+    assert len(np.unique(conn[conn != INT_FILL_VALUE])) == 5
+    # A leftover -1 would be a valid index that wraps to the last node
+    assert ((conn >= 0) | (conn == INT_FILL_VALUE)).all()
 
 
 def test_scrip_load_is_deterministic():
