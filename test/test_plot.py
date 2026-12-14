@@ -426,7 +426,8 @@ def test_central_longitude_of_named_prime_meridian():
     from uxarray.grid.geometry import _central_longitude_of
 
     class _FakeProjection:
-        proj4_params = {"proj": "latlong", "pm": "paris"}
+        def __init__(self):
+            self.proj4_params = {"proj": "latlong", "pm": "paris"}
 
     with pytest.warns(UserWarning, match="Could not determine the central longitude"):
         assert _central_longitude_of(_FakeProjection()) == 0.0
