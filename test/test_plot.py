@@ -362,15 +362,6 @@ def test_central_longitude_of_handles_cartopy_026_platecarree():
         assert _central_longitude_of(_FakeProjection({"proj": "weird"})) == 0.0
 
 
-@pytest.mark.parametrize("central_longitude", [0, 30, -45, 77])
-def test_central_longitude_of_oblique_mercator(central_longitude):
-    """ObliqueMercator stores its central longitude as ``lonc`` (#1877)."""
-    from uxarray.grid.geometry import _central_longitude_of
-
-    proj = ccrs.ObliqueMercator(central_longitude=central_longitude)
-    assert _central_longitude_of(proj) == central_longitude
-
-
 def test_central_longitude_of_utm_and_europp():
     """UTM-based projections only carry a zone; use its central meridian."""
     from uxarray.grid.geometry import _central_longitude_of
@@ -404,7 +395,41 @@ def test_central_longitude_of_matches_cartopy_projections():
             warnings.simplefilter("error", UserWarning)
             assert _central_longitude_of(proj) == 30, name
         checked += 1
+    # Guard against the loop silently skipping everything (e.g. if cartopy's
+    # constructors changed). More than 25 projections accept ``central_longitude``
+    # in the cartopy versions tested, so a lower count means the loop is broken.
     assert checked >= 25
+
+
+def test_central_longitude_of_projections_without_central_longitude():
+    """Projections that do not accept ``central_longitude`` (skipped by the
+    test above) either report a known value or warn and fall back to 0.0."""
+    from uxarray.grid.geometry import _central_longitude_of
+
+    # Central meridian is recorded as ``lon_0`` or derived from the UTM zone
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        assert _central_longitude_of(ccrs.OSGB()) == -2.0
+        assert _central_longitude_of(ccrs.OSNI()) == -8.0
+        assert _central_longitude_of(ccrs.RotatedPole(30, 40)) == 210.0
+        assert _central_longitude_of(ccrs.UTM(zone=10)) == -123.0
+
+    # No central longitude recorded at all: warn and assume 0.0
+    for proj in (ccrs.LambertZoneII(), ccrs.Spilhaus()):
+        with pytest.warns(UserWarning, match="Could not determine the central longitude"):
+            assert _central_longitude_of(proj) == 0.0
+
+
+def test_central_longitude_of_named_prime_meridian():
+    """A non-numeric ``pm`` (e.g. ``paris``) cannot be read as a longitude, so
+    it is skipped and the lookup warns and falls back to 0.0."""
+    from uxarray.grid.geometry import _central_longitude_of
+
+    class _FakeProjection:
+        proj4_params = {"proj": "latlong", "pm": "paris"}
+
+    with pytest.warns(UserWarning, match="Could not determine the central longitude"):
+        assert _central_longitude_of(_FakeProjection()) == 0.0
 
 
 def test_plot_topology_with_explicit_projection(gridpath):

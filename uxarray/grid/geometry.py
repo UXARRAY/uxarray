@@ -161,7 +161,9 @@ def _central_longitude_of(projection):
             try:
                 return float(params[key])
             except (TypeError, ValueError):
-                # e.g. a named prime meridian such as ``pm=paris``
+                # PROJ also accepts a named prime meridian (``pm=paris``). No
+                # built-in cartopy projection uses one, but a user-defined CRS
+                # built from a PROJ string can. Skip it and keep looking.
                 continue
     if params.get("proj") == "utm" and "zone" in params:
         return 6.0 * int(params["zone"]) - 183.0
