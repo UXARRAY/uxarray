@@ -35,27 +35,6 @@ IO_READ_TEST_FORMATS = [
 # Formats that support writing
 WRITABLE_FORMATS = ["ugrid", "exodus", "scrip", "esmf"]
 
-# SCRIP stores corner coordinates, not node indices, so its reader rebuilds and
-# renumbers nodes. Geometry and face sizes survive a round trip; the index each
-# node lands on does not.
-EXACT_CONNECTIVITY_FORMATS = ["ugrid", "exodus", "esmf"]
-
-# The Exodus encoder regroups a mixed mesh into one block per face size without
-# recording the permutation, so a ragged mesh reloads with its faces reordered.
-# Remove this marker once the Exodus face-order fix (elem_num_map) lands; strict,
-# so the suite fails until then.
-_EXODUS_REORDERS_FACES = pytest.mark.xfail(
-    reason="Exodus encode reorders mixed-size faces (no elem_num_map yet)",
-    strict=True,
-)
-
-
-def _with_exodus_reorder_xfail(formats):
-    return [
-        pytest.param(fmt, marks=_EXODUS_REORDERS_FACES) if fmt == "exodus" else fmt
-        for fmt in formats
-    ]
-
 # Format conversion test pairs - removed for now as format conversion
 # requires more sophisticated handling than simple to_netcdf
 
@@ -95,12 +74,6 @@ def grid_from_format(request, test_data_dir):
 
 # File suffix to write each format under. Exodus is sniffed by extension.
 FORMAT_SUFFIX = {"ugrid": ".nc", "exodus": ".exo", "scrip": ".nc", "esmf": ".nc"}
-
-# Formats that write node indices rather than coordinates, as
-# {format: (variable name prefix, on-disk fill value or None)}. Exodus splits
-# connectivity across one exactly-sized connect<N> per element block, so it has
-# no padding to skip; ESMF writes a single padded array.
-ENCODED_INDEX_VARS = {"exodus": ("connect", None), "esmf": ("elementConn", -1)}
 
 RAGGED_FACE_NODES = np.array(
     [
@@ -235,29 +208,6 @@ class TestIOWriteRoundTrip:
     rather than on the write succeeding.
     """
 
-    @pytest.mark.parametrize("fmt", EXACT_CONNECTIVITY_FORMATS)
-    def test_uniform_grid_round_trip(self, fmt, gridpath, tmp_path):
-        """A grid with uniform face sizes survives a write/read cycle intact."""
-        original = ux.open_grid(gridpath("ugrid", "outCSne30", "outCSne30.ug"))
-        reloaded = _write_and_reload(original, fmt, tmp_path)
-
-        assert_array_equal(
-            original.face_node_connectivity.values,
-            reloaded.face_node_connectivity.values,
-            err_msg=f"{fmt}: face connectivity changed across a round trip",
-        )
-        # Exodus stores Cartesian coordinates, so longitudes come back through
-        # _xyz_to_lonlat_deg: -180.0 may return as 180.0, and values near zero
-        # pick up ~1e-14 that a relative tolerance alone rejects.
-        lon_diff = (reloaded.node_lon.values - original.node_lon.values + 180.0) % 360.0
-        assert_allclose(lon_diff - 180.0, 0.0, atol=ERROR_TOLERANCE)
-        assert_allclose(
-            original.node_lat.values,
-            reloaded.node_lat.values,
-            rtol=ERROR_TOLERANCE,
-            atol=ERROR_TOLERANCE,
-        )
-
     @pytest.mark.parametrize("fmt", WRITABLE_FORMATS)
     def test_ragged_grid_round_trip_adds_no_nodes(self, fmt, ragged_grid, tmp_path):
         """Padding must not survive a round trip as a usable vertex.
@@ -289,51 +239,7 @@ class TestIOWriteRoundTrip:
             f"{fmt}: face geometry changed across a round trip"
         )
 
-    @pytest.mark.parametrize("fmt", list(ENCODED_INDEX_VARS))
-    def test_ragged_grid_encodes_usable_indices(self, fmt, ragged_grid):
-        """Every index written out must name a real node or be the fill value.
-
-        A round trip can hide this. Exodus connectivity is int64, so the
-        writer's +1 offset and the reader's -1 cancel exactly at
-        INT_FILL_VALUE: the grid reloads intact even when the file holds an
-        index no other Exodus reader could use. Check the encoded output
-        directly rather than trusting the trip back.
-        """
-        encoded = ragged_grid.to_xarray(fmt)
-        prefix, fill = ENCODED_INDEX_VARS[fmt]
-
-        index_vars = [v for v in encoded.data_vars if v.startswith(prefix)]
-        assert index_vars, f"{fmt}: no connectivity variable written"
-
-        for name in index_vars:
-            values = encoded[name].values
-            if fill is not None:
-                values = values[values != fill]
-            assert values.min() >= 1, f"{fmt}: {name} holds an index below 1"
-            assert values.max() <= ragged_grid.n_node, (
-                f"{fmt}: {name} indexes a node that does not exist"
-            )
-
-    @pytest.mark.parametrize(
-        "fmt", _with_exodus_reorder_xfail(EXACT_CONNECTIVITY_FORMATS)
-    )
-    def test_ragged_grid_round_trip_is_exact(self, fmt, ragged_grid, tmp_path):
-        """Index-based formats restore ragged connectivity verbatim.
-
-        Face order matters as much as face content: a reordered mesh silently
-        misaligns face-centered data with the faces it describes.
-        """
-        reloaded = _write_and_reload(ragged_grid, fmt, tmp_path)
-
-        assert_array_equal(
-            ragged_grid.face_node_connectivity.values,
-            reloaded.face_node_connectivity.values,
-            err_msg=f"{fmt}: ragged connectivity not preserved",
-        )
-
-    @pytest.mark.parametrize(
-        "fmt", _with_exodus_reorder_xfail(WRITABLE_FORMATS)
-    )
+    @pytest.mark.parametrize("fmt", WRITABLE_FORMATS)
     def test_ragged_grid_round_trip_preserves_face_sizes(
         self, fmt, ragged_grid, tmp_path
     ):

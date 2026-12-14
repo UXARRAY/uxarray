@@ -9,7 +9,6 @@ from numba import njit
 from uxarray.constants import INT_DTYPE, INT_FILL_VALUE
 from uxarray.conventions import ugrid
 from uxarray.errors import DimensionError, GridInvalidError
-from uxarray.grid.connectivity import _replace_fill_values
 
 
 def _values_in_degrees(data_array):
@@ -502,19 +501,10 @@ def _to_ugrid(in_ds, out_ds):
             attrs=ugrid.FACE_LAT_ATTRS,
         )
 
-        # standardize fill values and data type face nodes. The padding here comes
-        # from the NaN mask and the collapse above; SCRIP has no fill value of its
-        # own.
-        face_nodes = _replace_fill_values(
-            xr.DataArray(data=unq_inv),
-            original_fill=INT_FILL_VALUE,
-            new_fill=INT_FILL_VALUE,
-            new_dtype=INT_DTYPE,
-        )
-
-        # set the face nodes data compiled in "connect" section
+        # The collapse above already returns INT_DTYPE padded with INT_FILL_VALUE
+        # (from the NaN mask and the repeats); SCRIP has no fill value of its own.
         out_ds["face_node_connectivity"] = xr.DataArray(
-            data=face_nodes.data,
+            data=unq_inv,
             dims=ugrid.FACE_NODE_CONNECTIVITY_DIMS,
             attrs=ugrid.FACE_NODE_CONNECTIVITY_ATTRS,
         )
