@@ -1,3 +1,4 @@
+import functools
 from collections.abc import Sequence
 from typing import Any
 
@@ -9,6 +10,7 @@ from numba import njit
 from uxarray.constants import INT_DTYPE, INT_FILL_VALUE
 from uxarray.conventions import ugrid
 from uxarray.errors import DimensionError, GridInvalidError
+from uxarray.grid.connectivity import _collapse_repeated_face_corners
 
 
 def _values_in_degrees(data_array):
@@ -329,97 +331,6 @@ def _dedup_scrip_nodes_dask(corner_lon, corner_lat):
     return unq_lon, unq_lat, unq_inv
 
 
-@njit(cache=True, nogil=True)
-def _collapse_repeated_corners_inplace(face_nodes):
-    """Numba kernel for :func:`_collapse_repeated_corners`; edits ``face_nodes``.
-
-    Each row is compacted over its own prefix: an output slot is only written
-    after the input slot at that position has been read, so no scratch copy of
-    the row is needed.
-    """
-    n_face, n_corners = face_nodes.shape
-    for i in range(n_face):
-        # First pass: count distinct valid corners, leaving degenerate rows and
-        # rows with nothing to collapse untouched.
-        n_distinct = 0
-        for c in range(n_corners):
-            node = face_nodes[i, c]
-            if node == INT_FILL_VALUE:
-                continue
-            repeat = False
-            for e in range(c):
-                if face_nodes[i, e] == node:
-                    repeat = True
-                    break
-            if not repeat:
-                n_distinct += 1
-        if n_distinct < 3 or n_distinct == n_corners:
-            continue
-
-        # Second pass: pack the first occurrence of each corner to the left.
-        count = 0
-        for c in range(n_corners):
-            node = face_nodes[i, c]
-            if node == INT_FILL_VALUE:
-                continue
-            repeat = False
-            for e in range(count):
-                if face_nodes[i, e] == node:
-                    repeat = True
-                    break
-            if not repeat:
-                face_nodes[i, count] = node
-                count += 1
-        for c in range(count, n_corners):
-            face_nodes[i, c] = INT_FILL_VALUE
-
-
-def _collapse_repeated_corners(face_nodes, copy=True):
-    """Turn SCRIP's repeated corners back into fill values.
-
-    SCRIP has no fill value for corners, so a face with fewer than
-    ``grid_corners`` vertices repeats one of them. Left in place each repeat reads
-    as a real vertex, keeping the face full width and adding a zero-length edge.
-
-    Duplicates are dropped keeping the first occurrence, so winding order survives
-    and a closed ring (last corner repeating the first) collapses too. Slots that
-    are already ``INT_FILL_VALUE`` (corners missing from the file) are padding,
-    not vertices. A cell left with fewer than three distinct vertices is
-    degenerate in the source file and is returned unchanged rather than packed
-    into a one- or two-node face no polygon routine can use.
-
-    Parameters
-    ----------
-    face_nodes : numpy.ndarray or dask.array.Array
-        ``(n_face, n_max_face_nodes)`` node indices, with repeated corners. A
-        dask array stays lazy; the collapse runs block by block.
-    copy : bool, default=True
-        For a NumPy ``INT_DTYPE`` input, ``False`` collapses it in place, saving
-        a connectivity-sized copy when the caller owns the array. Dask blocks are
-        always copied.
-
-    Returns
-    -------
-    numpy.ndarray or dask.array.Array
-        Connectivity with repeats replaced by ``INT_FILL_VALUE``, packed left.
-    """
-    import dask.array as dask_array
-
-    def _collapse_block(block, copy=True):
-        # The kernel works in place, and a dask block may be a view of its input.
-        if copy:
-            block = np.array(block, dtype=INT_DTYPE, order="C")
-        else:
-            block = np.ascontiguousarray(block, dtype=INT_DTYPE)
-        _collapse_repeated_corners_inplace(block)
-        return block
-
-    if isinstance(face_nodes, dask_array.Array):
-        # Rows are independent, but each must sit whole inside one block.
-        return face_nodes.rechunk({1: -1}).map_blocks(_collapse_block, dtype=INT_DTYPE)
-    return _collapse_block(face_nodes, copy=copy)
-
-
 def _to_ugrid(in_ds, out_ds):
     """If input dataset (``in_ds``) file is an unstructured SCRIP file,
     function will reassign SCRIP variables to UGRID conventions in output file
@@ -474,9 +385,18 @@ def _to_ugrid(in_ds, out_ds):
         # Reshape face nodes array into original shape for use in 'face_node_connectivity'
         unq_inv = np.reshape(unq_inv, (len(in_ds.grid_size), len(in_ds.grid_corners)))
 
-        # Recover the real face sizes from the corners SCRIP repeats as padding
-        # (np.where above allocated it, so the eager path can collapse in place).
-        unq_inv = _collapse_repeated_corners(unq_inv, copy=False)
+        # SCRIP has no fill value for corners, so a short face repeats one of
+        # them. Collapse those repeats back to fill to recover the real face
+        # sizes. A nonconsecutive repeat (a bowtie) is in the file, not made by
+        # this reader, so it is kept as written rather than raised.
+        collapse = functools.partial(
+            _collapse_repeated_face_corners, on_nonconsecutive="keep"
+        )
+        if isinstance(unq_inv, dask_array.Array):
+            # Rows are independent, but each must sit whole inside one block.
+            unq_inv = unq_inv.rechunk({1: -1}).map_blocks(collapse, dtype=INT_DTYPE)
+        else:
+            unq_inv = collapse(unq_inv)
 
         # Create node_lon & node_lat
         out_ds[ugrid.NODE_COORDINATES[0]] = xr.DataArray(
