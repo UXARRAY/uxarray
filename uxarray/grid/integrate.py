@@ -305,76 +305,6 @@ def _lon_rad_from_xyz(x, y, z):
 
 
 @njit(cache=True)
-def _unique_rows(points, n_points):
-    """In-place equivalent of ``np.unique(points[:n_points], axis=0)``.
-
-    Sorts the first `n_points` rows lexicographically and compacts duplicates to
-    the front, returning how many unique rows there are. An insertion sort is
-    used because a face only ever contributes a handful of points.
-    """
-    for i in range(1, n_points):
-        x = points[i, 0]
-        y = points[i, 1]
-        z = points[i, 2]
-        j = i - 1
-        while j >= 0:
-            prev_x = points[j, 0]
-            prev_y = points[j, 1]
-            prev_z = points[j, 2]
-            if prev_x != x:
-                if prev_x < x:
-                    break
-            elif prev_y != y:
-                if prev_y < y:
-                    break
-            elif not prev_z > z:
-                break
-            points[j + 1, 0] = prev_x
-            points[j + 1, 1] = prev_y
-            points[j + 1, 2] = prev_z
-            j -= 1
-        points[j + 1, 0] = x
-        points[j + 1, 1] = y
-        points[j + 1, 2] = z
-
-    # Duplicates are adjacent now that the rows are sorted
-    n_unique = 0
-    for i in range(n_points):
-        if n_unique > 0 and (
-            points[n_unique - 1, 0] == points[i, 0]
-            and points[n_unique - 1, 1] == points[i, 1]
-            and points[n_unique - 1, 2] == points[i, 2]
-        ):
-            continue
-        points[n_unique, 0] = points[i, 0]
-        points[n_unique, 1] = points[i, 1]
-        points[n_unique, 2] = points[i, 2]
-        n_unique += 1
-    return n_unique
-
-
-@njit(cache=True)
-def _sort_unique(values, n_values):
-    """In-place equivalent of ``np.unique(values[:n_values])``, returning how
-    many unique values it leaves at the front. An insertion sort, like
-    `_unique_rows`."""
-    for i in range(1, n_values):
-        value = values[i]
-        j = i - 1
-        while j >= 0 and values[j] > value:
-            values[j + 1] = values[j]
-            j -= 1
-        values[j + 1] = value
-
-    n_unique = 0
-    for i in range(n_values):
-        if n_unique == 0 or values[i] != values[n_unique - 1]:
-            values[n_unique] = values[i]
-            n_unique += 1
-    return n_unique
-
-
-@njit(cache=True)
 def _interval_buffers(n_edges):
     """Scratch space for the interval kernels on a face of up to `n_edges` edges.
 
@@ -428,7 +358,19 @@ def _face_intersections_numba(
             points[n_points, 2] = z
             n_points += 1
 
-    n_unique = _unique_rows(points, n_points)
+    # Equivalent of ``np.unique(points[:n_points], axis=0)``, which Numba lacks:
+    # stable sorts from the last column to the first give the lexicographic
+    # order, after which duplicate rows are adjacent
+    order = np.arange(n_points)
+    for column in (2, 1, 0):
+        order = order[np.argsort(points[order, column], kind="mergesort")]
+    rows = points[order]
+    n_unique = 0
+    for i in range(n_points):
+        if n_unique == 0 or (rows[i] != points[n_unique - 1]).any():
+            points[n_unique] = rows[i]
+            n_unique += 1
+
     for i in range(n_unique):
         longitudes[i] = _lon_rad_from_xyz(points[i, 0], points[i, 1], points[i, 2])
     return n_unique
@@ -489,14 +431,12 @@ def _face_intervals_numba(
             n_longitudes += 2
 
     # Pair the sorted unique longitudes into intervals
-    n_longitudes = _sort_unique(longitudes, n_longitudes)
-    if n_longitudes % 2 != 0:
+    unique_longitudes = np.unique(longitudes[:n_longitudes])
+    if unique_longitudes.size % 2 != 0:
         return -1
 
-    n_intervals = n_longitudes // 2
-    for i in range(n_intervals):
-        intervals[i, 0] = longitudes[2 * i]
-        intervals[i, 1] = longitudes[2 * i + 1]
+    n_intervals = unique_longitudes.size // 2
+    intervals[:n_intervals] = unique_longitudes.reshape(n_intervals, 2)
     return n_intervals
 
 
