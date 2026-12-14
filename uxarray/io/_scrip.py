@@ -390,7 +390,7 @@ def _to_ugrid(in_ds, out_ds):
         # sizes. A nonconsecutive repeat (a bowtie) is in the file, not made by
         # this reader, so it is kept as written rather than raised.
         collapse = functools.partial(
-            _collapse_repeated_face_corners, on_nonconsecutive="keep"
+            _collapse_repeated_face_corners, raise_on_nonconsecutive=False
         )
         if isinstance(unq_inv, dask_array.Array):
             # Rows are independent, but each must sit whole inside one block.

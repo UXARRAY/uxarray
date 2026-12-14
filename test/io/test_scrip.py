@@ -434,7 +434,7 @@ def test_collapse_repeated_face_corners_scrip_mode():
     )
 
     nt.assert_array_equal(
-        _collapse_repeated_face_corners(face_nodes, on_nonconsecutive="keep"),
+        _collapse_repeated_face_corners(face_nodes, raise_on_nonconsecutive=False),
         np.array(
             [
                 [0, 1, 2, 3],
@@ -456,7 +456,7 @@ def test_collapse_repeated_face_corners_keeps_degenerate_faces():
     face_nodes = np.array([[0, 0, 0, 0], [1, 1, 2, 2]], dtype=INT_DTYPE)
 
     nt.assert_array_equal(
-        _collapse_repeated_face_corners(face_nodes, on_nonconsecutive="keep"),
+        _collapse_repeated_face_corners(face_nodes, raise_on_nonconsecutive=False),
         face_nodes,
     )
 
@@ -476,7 +476,7 @@ def test_collapse_repeated_face_corners_skips_fill_and_keeps_input():
     original = face_nodes.copy()
 
     nt.assert_array_equal(
-        _collapse_repeated_face_corners(face_nodes, on_nonconsecutive="keep"),
+        _collapse_repeated_face_corners(face_nodes, raise_on_nonconsecutive=False),
         np.array(
             [[0, 1, 2, fv, fv], [3, 4, 5, fv, fv], [6, 7, fv, fv, fv]],
             dtype=INT_DTYPE,

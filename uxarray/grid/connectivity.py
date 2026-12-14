@@ -525,7 +525,7 @@ def _collapse_repeated_face_corners(
     face_node_connectivity,
     canonical_values=None,
     row_offset=0,
-    on_nonconsecutive="raise",
+    raise_on_nonconsecutive=True,
 ):
     """Collapse consecutive (cyclically) repeated corners in each face row.
 
@@ -556,10 +556,10 @@ def _collapse_repeated_face_corners(
     row_offset : int, default=0
         Global index of the first row, used only so the error message names
         the right face when called on one dask block.
-    on_nonconsecutive : {"raise", "keep"}, default="raise"
-        What to do with a row whose repeated corner is not adjacent to its
-        twin, e.g. a bowtie (A, B, A, C). ``"raise"`` raises
-        ``GridInvalidError``; ``"keep"`` leaves the row unchanged.
+    raise_on_nonconsecutive : bool, default=True
+        Whether a row whose repeated corner is not adjacent to its twin, e.g.
+        a bowtie (A, B, A, C), raises ``GridInvalidError``. ``False`` leaves
+        the row unchanged.
 
     Returns
     -------
@@ -596,7 +596,7 @@ def _collapse_repeated_face_corners(
             # a construction error; downstream code already handles them.
             continue
         if n_distinct != len(compacted):
-            if on_nonconsecutive == "keep":
+            if not raise_on_nonconsecutive:
                 continue
             raise GridInvalidError(
                 f"Face {row_offset + row_index} has nonconsecutive repeated corners after "
