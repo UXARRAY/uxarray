@@ -485,8 +485,6 @@ def insert_pt_in_latlonbox(old_box, new_pt, is_lon_periodic=True):
             # Update longitude range based on periodicity
             if not is_lon_periodic:
                 # Non-periodic: straightforward min and max updates
-                # latlon_box[1, 0] = min(latlon_box[1, 0], lon_pt)
-                # latlon_box[1, 1] = max(latlon_box[1, 1], lon_pt)
                 lon_min = min(lon_min, lon_pt)
                 lon_max = max(lon_max, lon_pt)
             else:
