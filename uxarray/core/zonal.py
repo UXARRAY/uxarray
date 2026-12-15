@@ -126,8 +126,8 @@ def _build_zonal_line_operator(uxgrid, latitudes, use_robust_weights=False):
         counts[i] = face_indices.size
         valid[i] = True
 
-    indptr = np.zeros(n_lat + 1, dtype=np.int64)
-    np.cumsum(counts, out=indptr[1:])
+    # Row i of the CSR operator spans indices[indptr[i]:indptr[i + 1]]
+    indptr = np.concatenate(([0], np.cumsum(counts)))
     if row_faces:
         indices = np.concatenate(row_faces)
         weights = np.concatenate(row_weights)
