@@ -360,6 +360,10 @@ def test_central_longitude_of_handles_cartopy_026_platecarree():
     assert _central_longitude_of(_FakeProjection({"proj": "eqc", "lon_0": 0.0})) == 0.0
     assert _central_longitude_of(_FakeProjection({"proj": "robin", "lon_0": 45})) == 45.0
 
+    # lon_0 is measured from a numeric prime meridian
+    params = {"proj": "robin", "lon_0": 45, "pm": 10}
+    assert _central_longitude_of(_FakeProjection(params)) == 55.0
+
     # neither key: fall back to 0.0 rather than raise, but warn about it
     with pytest.warns(UserWarning, match="Could not determine the central longitude"):
         assert _central_longitude_of(_FakeProjection({"proj": "weird"})) == 0.0
@@ -410,7 +414,8 @@ def test_central_longitude_of_projections_without_central_longitude():
         assert _central_longitude_of(ccrs.OSNI()) == -8.0
         assert _central_longitude_of(ccrs.RotatedPole(30, 40)) == 210.0
         assert _central_longitude_of(ccrs.UTM(zone=10)) == -123.0
-        assert _central_longitude_of(ccrs.LambertZoneII()) == 0.0
+        # ``lon_0=0`` measured from the Paris meridian
+        assert _central_longitude_of(ccrs.LambertZoneII()) == pytest.approx(2.33722917)
 
     # No central longitude recorded at all: warn and assume 0.0
     no_cl_projs = []
@@ -440,15 +445,25 @@ def test_central_longitude_of_pyproj_built_projections():
         assert _central_longitude_of(robin) == 150.0
         assert _central_longitude_of(omerc) == 102.25
 
-    # A named prime meridian read through pyproj is skipped, as above
+
+def test_central_longitude_of_non_greenwich_prime_meridian():
+    """PROJ measures ``lon_0`` from ``pm``, and pyproj's ``to_dict()`` fills in
+    ``lon_0=0``, so the prime meridian has to be added back."""
+    robin = ccrs.Projection(pyproj.CRS("+proj=robin +pm=10"))
     paris = ccrs.Projection(pyproj.CRS("+proj=longlat +pm=paris"))
-    with pytest.warns(UserWarning, match="Could not determine the central longitude"):
-        assert _central_longitude_of(paris) == 0.0
+    utm = ccrs.Projection(pyproj.CRS("+proj=utm +zone=33 +pm=lisbon"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        assert _central_longitude_of(robin) == 10.0
+        # Named meridians are resolved by pyproj; Paris is defined in grads
+        assert _central_longitude_of(paris) == pytest.approx(2.33722917)
+        assert _central_longitude_of(utm) == pytest.approx(15.0 - 9.131906111)
 
 
 def test_central_longitude_of_named_prime_meridian():
-    """A non-numeric ``pm`` (e.g. ``paris``) cannot be read as a longitude, so
-    it is skipped and the lookup warns and falls back to 0.0."""
+    """A named ``pm`` (e.g. ``paris``) on a projection that pyproj cannot
+    resolve it for cannot be read as a longitude, so the lookup warns and falls
+    back to 0.0."""
     class _FakeProjection:
         def __init__(self):
             self.proj4_params = {"proj": "latlong", "pm": "paris"}

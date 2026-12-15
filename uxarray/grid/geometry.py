@@ -144,6 +144,28 @@ def _build_polygon_shells(
     return polygon_shells
 
 
+def _prime_meridian_of(projection, params):
+    """Prime meridian of a projection, in degrees east of Greenwich.
+
+    Returns 0.0 when ``params`` has no ``pm``, and ``None`` when it names a
+    meridian (``pm=paris``) that pyproj cannot resolve for this projection.
+    """
+    pm = params.get("pm")
+    if pm is None:
+        return 0.0
+    try:
+        return float(pm)
+    except (TypeError, ValueError):
+        pass
+    # A named prime meridian, as in ``ccrs.Projection(pyproj.CRS("+proj=longlat
+    # +pm=paris"))``; pyproj knows its longitude and unit (Paris is in grads).
+    try:
+        prime = projection.prime_meridian
+        return math.degrees(prime.longitude * prime.unit_conversion_factor)
+    except AttributeError:
+        return None
+
+
 def _central_longitude_of(projection):
     """Central longitude of a cartopy projection, in degrees.
 
@@ -158,6 +180,10 @@ def _central_longitude_of(projection):
     Projections built from an EPSG code or a pyproj CRS (``ccrs.epsg(...)``,
     ``ccrs.Projection(pyproj.CRS(...))``, ``LambertZoneII``) have empty
     ``proj4_params``, so their PROJ parameters are read from pyproj instead.
+
+    PROJ measures ``lon_0``, ``lonc`` and the UTM zone from the prime meridian
+    ``pm``, so a non-Greenwich ``pm`` (``LambertZoneII`` uses ``pm=paris``) is
+    added to the result.
     """
     params = projection.proj4_params
     if not params and hasattr(projection, "to_dict"):
@@ -166,17 +192,16 @@ def _central_longitude_of(projection):
             # the longitude keys read below are needed here.
             warnings.simplefilter("ignore", UserWarning)
             params = projection.to_dict()
-    for key in ("lon_0", "lonc", "pm"):
-        if key in params:
-            try:
-                return float(params[key])
-            except (TypeError, ValueError):
-                # PROJ also accepts a named prime meridian (``pm=paris``), as in
-                # ``ccrs.Projection(pyproj.CRS("+proj=longlat +pm=paris"))``.
-                # Skip it and keep looking.
-                continue
-    if params.get("proj") == "utm" and "zone" in params:
-        return 6.0 * int(params["zone"]) - 183.0
+    # ``lon_0``, ``lonc`` and the UTM zone are measured from the prime meridian
+    pm = _prime_meridian_of(projection, params)
+    if pm is not None:
+        for key in ("lon_0", "lonc"):
+            if key in params:
+                return float(params[key]) + pm
+        if params.get("proj") == "utm" and "zone" in params:
+            return 6.0 * int(params["zone"]) - 183.0 + pm
+        if "pm" in params:
+            return pm
     warnings.warn(
         f"Could not determine the central longitude of the "
         f"{type(projection).__name__} projection; assuming 0.0.",
