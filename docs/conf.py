@@ -244,6 +244,8 @@ linkcheck_ignore = [
     r"https://doi.org/10.5281/zenodo*",
     r"https://stackoverflow.com/*",  # Cloudflare bot protection
     r"https://doi.org/10.1137/*",  # SIAM DOIs -> epubs.siam.org blocks bots
+    r"https://doi.org/10.1090/*",  # AMS DOIs -> ams.org blocks bots
+    r"https://doi.org/10.1086/*",  # IOP/AAS DOIs -> iopscience blocks bots
     # More URLs as needed
 ]
 

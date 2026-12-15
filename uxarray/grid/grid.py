@@ -41,6 +41,7 @@ from uxarray.grid.connectivity import (
     _spec_guarantees_unique_nodes,
 )
 from uxarray.grid.coordinates import (
+    _is_projected_ds,
     _populate_edge_centroids,
     _populate_face_centerpoints,
     _populate_face_centroids,
@@ -197,7 +198,11 @@ class Grid:
         # Internally generated formats known to have unique vertices skip the
         # search. File-backed formats are checked regardless of their usual layout.
         duplicate_node_map = None
-        if merge_coincident_nodes:
+        # The search reads node_lon/node_lat as degrees, so on projected
+        # coordinates it would report nodes that are not coincident.
+        if _is_projected_ds(grid_ds):
+            duplicate_node_map = {}
+        elif merge_coincident_nodes:
             if _spec_guarantees_unique_nodes(source_grid_spec):
                 duplicate_node_map = {}
             else:
@@ -751,22 +756,31 @@ class Grid:
             )
 
     def construct_face_centers(self, method="cartesian average"):
-        """Constructs face centers, this method provides users direct control
-        of the method for constructing the face centers, the default method is
-        "cartesian average", but a more accurate method is "welzl" that is
-        based on the recursive Welzl algorithm. It must be noted that this
-        method can override the parsed/recompute the original parsed face
-        centers.
+        """Constructs face center arrays, saving results directly to the grid.
+
+        This method writes face_lon, face_lat, face_x, face_y, and face_z
+        directly to this grid object, overwriting existing values if present.
+
+        It is usually only necessary if using a non-default method like "welzl";
+        any missing arrays are otherwise automatically constructed
+        upon first access, using the default method ("cartesian average").
+
+        .. warning::
+            Known issues: (1) "welzl" method currently gives the wrong face_x/y/z
+            (but lon and lat are correct), and (2) if face_x/y/z exist,
+            the default ("cartesian average") method reuses them instead of recomputing,
+            and infers face_lon/lat from the re-used values.
+            See: https://github.com/UXARRAY/uxarray/issues/1954.
 
         Parameters
         ----------
         method : str, default="cartesian average"
-            Supported methods are "cartesian average" and "welzl"
+            Method to use for constructing the face centers. Options are:
 
-        Returns
-        -------
-        None
-            This method constructs the face_lon and face_lat attributes for the grid object.
+            - "cartesian average" (default): average Cartesian coordinates of the face's nodes,
+              projecting the result back onto the unit sphere.
+            - "welzl": center of the smallest circle containing all of the face's nodes,
+              via Welzl's algorithm for more accurate face centers.
 
         Examples
         --------
@@ -2149,20 +2163,21 @@ class Grid:
         ----------
         method: str, defaults to "equiangle"
             The method to use for computing skewness. Options are:
-            - "equiangle": computes the equiangular skewness of each face:
-                equiangle_skewness = max((Amax - Areg) / (pi - Areg), (Areg - Amin) / Areg)
-                where Amin, Amax = min, max of the angles at the nodes of the face,
-                and Areg = internal angle at all nodes for a regular polygon with
-                the same number of sides and covering the same area as this face.
-            - (other options not yet implemented)
+
+            - ``"equiangle"``: the equiangular skewness of each face,
+              ``max((Amax - Areg) / (pi - Areg), (Areg - Amin) / Areg)``,
+              where ``Amin`` and ``Amax`` are the smallest and largest angles at the
+              face's nodes, and ``Areg`` is the angle at every node of a regular polygon
+              with the same number of sides and the same area as this face.
+            - Other methods are not implemented yet.
         as_uxarray: bool, defaults to False
-            Whether to return a uxarray.DataArray (if True) or an xarray.DataArray (if False).
-            If True, equivalent to uxarray.DataArray(self.compute_skewness(..., as_uxarray=False), uxgrid=self).
+            Whether to return a ``UxDataArray`` (if True) or an ``xarray.DataArray`` (if False).
+            If True, equivalent to ``UxDataArray(self.compute_skewness(..., as_uxarray=False), uxgrid=self)``.
 
         Returns
         -------
-        skewness : xr.DataArray or uxarray.UxDataArray (if as_uxarray=True)
-            The skewness of each face in the grid.
+        skewness : xr.DataArray or UxDataArray
+            The skewness of each face in the grid (a ``UxDataArray`` if ``as_uxarray=True``).
             Has 'n_face' dimension, with same size as in self.
         """
         if method == "equiangle":
