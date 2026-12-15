@@ -13,6 +13,7 @@ from uxarray.utils.numba_math import (
     _numba_mul3_scalar,
     _numba_norm3,
     _numba_sub3,
+    _numba_upcast3_float64,
 )
 
 # Magnitude below which orient3d_on_sphere classifies a result as zero. For
@@ -202,10 +203,8 @@ def extreme_gca_latitude(gca_cart, gca_lonlat, extreme_type):
         # (numba complains about f-strings, so don't put `extreme_type` value in message.)
 
     # Extract the two points; upcast to float64 to ensure high-precision math.
-    n1 = gca_cart[0]
-    n2 = gca_cart[1]
-    n1 = np.float64(n1[0]), np.float64(n1[1]), np.float64(n1[2])
-    n2 = np.float64(n2[0]), np.float64(n2[1]), np.float64(n2[2])
+    n1 = _numba_upcast3_float64(gca_cart[0])
+    n2 = _numba_upcast3_float64(gca_cart[1])
 
     # Compute dot product
     dot_n1_n2 = _numba_dot3(n1, n2)
