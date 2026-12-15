@@ -154,16 +154,26 @@ def _central_longitude_of(projection):
     the regional ``EuroPP``) only carry their ``zone``, whose central meridian
     is ``6 * zone - 183``. For any projection that declares none of these, a
     warning is emitted and 0.0 is assumed.
+
+    Projections built from an EPSG code or a pyproj CRS (``ccrs.epsg(...)``,
+    ``ccrs.Projection(pyproj.CRS(...))``, ``LambertZoneII``) have empty
+    ``proj4_params``, so their PROJ parameters are read from pyproj instead.
     """
     params = projection.proj4_params
+    if not params and hasattr(projection, "to_dict"):
+        with warnings.catch_warnings():
+            # pyproj warns that a PROJ string drops some CRS information; only
+            # the longitude keys read below are needed here.
+            warnings.simplefilter("ignore", UserWarning)
+            params = projection.to_dict()
     for key in ("lon_0", "lonc", "pm"):
         if key in params:
             try:
                 return float(params[key])
             except (TypeError, ValueError):
-                # PROJ also accepts a named prime meridian (``pm=paris``). No
-                # built-in cartopy projection uses one, but a user-defined CRS
-                # built from a PROJ string can. Skip it and keep looking.
+                # PROJ also accepts a named prime meridian (``pm=paris``), as in
+                # ``ccrs.Projection(pyproj.CRS("+proj=longlat +pm=paris"))``.
+                # Skip it and keep looking.
                 continue
     if params.get("proj") == "utm" and "zone" in params:
         return 6.0 * int(params["zone"]) - 183.0

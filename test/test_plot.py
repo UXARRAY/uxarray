@@ -9,6 +9,7 @@ import warnings
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import pyproj
 import pyproj.exceptions
 import cartopy.crs as ccrs
 
@@ -409,9 +410,10 @@ def test_central_longitude_of_projections_without_central_longitude():
         assert _central_longitude_of(ccrs.OSNI()) == -8.0
         assert _central_longitude_of(ccrs.RotatedPole(30, 40)) == 210.0
         assert _central_longitude_of(ccrs.UTM(zone=10)) == -123.0
+        assert _central_longitude_of(ccrs.LambertZoneII()) == 0.0
 
     # No central longitude recorded at all: warn and assume 0.0
-    no_cl_projs = [ccrs.LambertZoneII()]
+    no_cl_projs = []
     try:
         spilhaus = ccrs.Spilhaus()
     except pyproj.exceptions.CRSError:
@@ -423,6 +425,25 @@ def test_central_longitude_of_projections_without_central_longitude():
     for proj in no_cl_projs:
         with pytest.warns(UserWarning, match="Could not determine the central longitude"):
             assert _central_longitude_of(proj) == 0.0
+
+
+def test_central_longitude_of_pyproj_built_projections():
+    """Projections built from an EPSG code or a pyproj CRS have empty
+    ``proj4_params``; the central longitude is read through pyproj instead."""
+    robin = ccrs.Projection(pyproj.CRS("+proj=robin +lon_0=150"))
+    omerc = ccrs.Projection(
+        pyproj.CRS("+proj=omerc +lat_0=4 +lonc=102.25 +alpha=323 +datum=WGS84")
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        assert _central_longitude_of(ccrs.epsg(32633)) == 15.0
+        assert _central_longitude_of(robin) == 150.0
+        assert _central_longitude_of(omerc) == 102.25
+
+    # A named prime meridian read through pyproj is skipped, as above
+    paris = ccrs.Projection(pyproj.CRS("+proj=longlat +pm=paris"))
+    with pytest.warns(UserWarning, match="Could not determine the central longitude"):
+        assert _central_longitude_of(paris) == 0.0
 
 
 def test_central_longitude_of_named_prime_meridian():
