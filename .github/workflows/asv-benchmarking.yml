@@ -9,8 +9,18 @@ on:
 permissions:
   contents: read
 
+# Queue, never overlap: each run copies uxarray-asv's results at the start and
+# force-pushes them at the end, so overlapping runs would drop each other's
+# results. A queued run that a newer one replaces loses nothing, since every
+# run benchmarks whatever main is when it starts.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   benchmark:
+    # Same as the job id, so the status-check name does not change.
+    name: benchmark
     runs-on: ubuntu-latest
     # Otherwise only the 6h platform cap stops a runaway range build.
     timeout-minutes: 180
@@ -116,10 +126,13 @@ jobs:
           fi
           cp -r benchmarks/results/ uxarray-asv/
           cd uxarray-asv
-          git config --local user.email "${{ secrets.UXARRAY_ASV_EMAIL }}"
-          git config --local user.name "${{ secrets.UXARRAY_ASV_USER_NAME }}"
+          git config --local user.email "$ASV_EMAIL"
+          git config --local user.name "$ASV_USER_NAME"
           git add results
           git commit -m "[🤖] Update benchmark results"
+        env:
+          ASV_EMAIL: ${{ secrets.UXARRAY_ASV_EMAIL }}
+          ASV_USER_NAME: ${{ secrets.UXARRAY_ASV_USER_NAME }}
 
       - name: Push to uxarray-asv
         if: github.ref == 'refs/heads/main' && github.repository == 'UXARRAY/uxarray'

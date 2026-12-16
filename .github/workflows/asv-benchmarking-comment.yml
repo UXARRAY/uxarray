@@ -15,6 +15,14 @@ on:
 
 permissions: {}
 
+# Serialize per PR branch, so two results landing together cannot both miss
+# the existing comment and post a duplicate. Not one global group: a newer
+# queued run replaces an older queued one, which would drop another PR's
+# comment. Not cancel-in-progress: a run that has started should finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
 jobs:
   comment:
     name: Post benchmark comment

@@ -6,8 +6,15 @@ on:
 
 permissions: {}
 
+# Never cancel a publish half-way; a second run for the same release waits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+# Job names match the job ids, so the status-check names do not change.
 jobs:
   test-build:
+    name: test-build
     if: github.repository == 'UXARRAY/uxarray'
     runs-on: ubuntu-latest
     permissions:
@@ -33,6 +40,7 @@ jobs:
           python -m twine check dist/*
 
   publish:
+    name: publish
     needs: test-build
     if: startsWith(github.ref, 'refs/tags')
     runs-on: ubuntu-latest

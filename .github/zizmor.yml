@@ -1,8 +1,11 @@
 # zizmor configuration - https://docs.zizmor.sh/configuration/
 #
-# The workflows are clean as of 2026-08-20 on zizmor 1.29.0 at the default
-# `regular` persona: 0 findings, with the single ignore below. Keep it that way
-# rather than growing this file - prefer fixing a finding over ignoring it.
+# The workflows are clean as of 2026-12-16 on zizmor 1.29.0 at the default
+# `regular` persona and at `pedantic`: 0 findings, with the single ignore below.
+# Keep it that way rather than growing this file - prefer fixing a finding over
+# ignoring it. (`auditor` still reports secrets-outside-env in
+# asv-benchmarking.yml; fixing it needs a deployment environment in the
+# repository settings, not a workflow change.)
 #
 # Note that `unpinned-uses` is deliberately left at its default blanket
 # hash-pin policy. Every `uses:` in this repository is pinned to a full commit

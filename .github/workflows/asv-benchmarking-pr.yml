@@ -26,6 +26,21 @@ on:
         required: false
         default: "4"
 
+# One benchmark run per PR: a new push cancels the one in progress. Every other
+# run gets a group of its own, so it can never cancel a real benchmark: runs the
+# job `if` skips (labelling a PR without run-benchmark), labelling an already
+# benchmarked PR with something else (which still re-runs, as before), and
+# workflow_dispatch runs (which may differ only in their inputs).
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{
+    github.event_name == 'pull_request'
+    && contains(github.event.pull_request.labels.*.name, 'run-benchmark')
+    && (github.event.action != 'labeled' || github.event.label.name == 'run-benchmark')
+    && format('pr-{0}', github.event.pull_request.number)
+    || github.run_id }}
+  cancel-in-progress: true
+
 env:
   PR_HEAD_LABEL: ${{ github.event.pull_request.head.label }}
   ASV_DIR: "./benchmarks"
@@ -253,7 +268,9 @@ jobs:
 
       - name: Save PR number
         if: always()
-        run: echo "${{ github.event.pull_request.number }}" > ${{ env.ASV_DIR }}/pr_number.txt
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: echo "$PR_NUMBER" > "$ASV_DIR/pr_number.txt"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

@@ -79,6 +79,8 @@ jobs:
           python -m pytest --doctest-modules uxarray/core/api.py uxarray/core/dataarray.py uxarray/core/dataset.py uxarray/grid/grid.py
 
   link-check:
+      # Same as the job id, so the status-check name does not change.
+      name: link-check
       if: github.event_name != 'pull_request'
       runs-on: ubuntu-latest
       defaults:
@@ -133,6 +135,8 @@ jobs:
               make linkcheck
 
   test-optional-deps:
+    # Same as the job id, so the status-check name does not change.
+    name: test-optional-deps
     # Ensures can install with various combinations of optional dependencies,
     # and that some corresponding tests pass or crash appropriately.
     # Just a single machine and single Python version should be good enough,
