@@ -1,7 +1,6 @@
 name: GHA Security (zizmor)
-# Static analysis of this repository's own GitHub Actions workflows.
-# Findings are reported to the repository's Security tab under "Code scanning".
-# Per-rule configuration lives in .github/zizmor.yml.
+# Audits this repository's workflows; findings go to Security > Code scanning.
+# Rule configuration: .github/zizmor.yml.
 on:
   pull_request:
     paths:
@@ -19,9 +18,9 @@ on:
       - '.github/zizmor.yml'
   workflow_dispatch:
   schedule:
-    - cron: '0 6 * * 1' # Weekly "Mondays at 06:00" - catches advisories against unchanged workflows
+    - cron: '0 6 * * 1' # Mondays 06:00, for new advisories against unchanged workflows
 
-# Deny everything at the top level; each job opts in to exactly what it needs.
+# Deny all by default; the job opts in to what it needs.
 permissions: {}
 
 concurrency:
@@ -47,28 +46,17 @@ jobs:
         with:
           inputs: .
           persona: regular
-          # Pin the zizmor version rather than tracking `latest`. The audit set
-          # changes between releases and silently moves the finding count: this
-          # repository reports 33 findings on 1.16.3 and 49 on 1.29.0, because
-          # 1.29 made hash-pinning the default `unpinned-uses` policy. Bump this
-          # deliberately, and re-baseline .github/zizmor.yml when you do.
+          # Pinned, not `latest`: releases change the audit set (1.29 made
+          # hash-pinning the default). Bump deliberately and re-baseline.
           version: v1.29.0
-          # `advanced-security` (default: true) emits SARIF and uploads it to the
-          # Security tab. zizmor always exits 0 in SARIF mode, so this step
-          # REPORTS findings but never fails the job. To make findings actually
-          # block a merge, either add a code scanning ruleset in the repository
-          # settings, or enable the gate step below.
+          # Uploads SARIF to the Security tab. zizmor exits 0 in SARIF mode, so
+          # this step only reports; the next step is what fails the job.
           advanced-security: true
 
-      # The workflows are clean at the `regular` persona, so this gate is on:
-      # outside SARIF mode zizmor propagates its exit code (11-14 = findings
-      # found, 14 = highest is high severity), which fails the job and blocks
-      # the PR. Drop `min-severity` to gate on everything, or delete this step
-      # to go back to report-only.
-      #
-      # Note this step also runs the online audits (impostor-commit,
-      # known-vulnerable-actions, stale-action-refs) that cannot run locally,
-      # so it can surface findings a local `zizmor .` does not.
+      # Fails the job on high-severity findings (drop `min-severity` to gate on
+      # all; delete the step for report-only). It also runs the online audits
+      # (impostor-commit, known-vulnerable-actions, stale-action-refs), so it can
+      # find what a local `zizmor --offline` does not.
       - name: Fail on high-severity findings
         uses: zizmorcore/zizmor-action@3dc1ecc9bcb9e94e9b2c709687979e1298497054 # v0.6.2
         with:

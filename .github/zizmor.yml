@@ -1,43 +1,23 @@
-# zizmor configuration - https://docs.zizmor.sh/configuration/
+# zizmor configuration: https://docs.zizmor.sh/configuration/
 #
-# The workflows are clean as of 2026-12-16 on zizmor 1.29.0 at the default
-# `regular` persona and at `pedantic`: 0 findings, with the single ignore below.
-# Keep it that way rather than growing this file - prefer fixing a finding over
-# ignoring it. (`auditor` still reports secrets-outside-env in
-# asv-benchmarking.yml; fixing it needs a deployment environment in the
-# repository settings, not a workflow change.)
+# Clean on zizmor 1.29.0 at `regular` and `pedantic` (2026-12-16), with the one
+# ignore below. Fix findings rather than adding ignores. `auditor` still flags
+# secrets-outside-env in asv-benchmarking.yml, which needs a deployment
+# environment in the repository settings, not a workflow change.
 #
-# Note that `unpinned-uses` is deliberately left at its default blanket
-# hash-pin policy. Every `uses:` in this repository is pinned to a full commit
-# SHA with a trailing `# vX.Y.Z` comment, and Dependabot (see dependabot.yml)
-# updates both the SHA and the comment together. Do not relax this to
-# `ref-pin`: asv-benchmarking.yml passes the push-capable
-# secrets.UXARRAY_ASV_PAT to a third-party action, and `ref-pin` would accept a
-# mutable branch ref there.
+# Keep `unpinned-uses` at its default hash-pin policy: every `uses:` is pinned to
+# a commit SHA with a `# vX.Y.Z` comment, and Dependabot updates both. `ref-pin`
+# would allow a mutable ref on the action that receives secrets.UXARRAY_ASV_PAT.
 #
-# CAUTION: zizmor silently accepts audit identifiers it does not recognise. A
-# typo like `unpinned-usez` does not error, it just quietly does nothing. After
-# editing this file, confirm the finding count actually moved.
-#
-# Ignore syntax is `filename.yml[:line[:column]]`, 1-based. Line numbers go
-# stale as workflows change, so prefer whole-file entries where the reason
-# applies to the whole file.
+# zizmor silently ignores unknown audit names (e.g. `unpinned-usez`), so check
+# the finding count moved after an edit. Ignores take `file.yml[:line[:col]]`;
+# prefer whole-file entries, since line numbers go stale.
 
 rules:
-  # asv-benchmarking-comment.yml is triggered by `workflow_run` so that it can
-  # post a benchmark comment with the repository's write token even when the
-  # benchmark itself ran from a fork PR with a read-only token (see #1547).
-  # This is deliberate and the reasoning is documented in that file's header.
-  #
-  # What makes it acceptable: the workflow never checks out or executes PR/fork
-  # code. It only downloads an artifact and posts text.
-  #
-  # What still deserves review: it trusts `pr_number.txt` from an artifact
-  # produced by the fork-triggered run, without validating that number against
-  # github.event.workflow_run.pull_requests. A malicious fork could therefore
-  # influence which PR gets commented on, and the comment body. Tracked as
-  # follow-up work; the write scope is narrow (issues + pull-requests) and no
-  # code execution is possible.
+  # workflow_run lets this post comments with a write token on fork PRs (#1547);
+  # it never checks out or runs PR code. Still open: it trusts pr_number.txt
+  # from the fork's artifact, so a fork can choose which PR is commented on and
+  # what it says. No code execution; write scope is issues + pull-requests.
   dangerous-triggers:
     ignore:
       - asv-benchmarking-comment.yml
