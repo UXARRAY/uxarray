@@ -562,9 +562,7 @@ def all_elements_nan(arr):
 @njit(cache=True)
 def any_close_lat(lat_pt, atol):
     """Check if the latitude point is close to either the North or South Pole."""
-    return np.isclose(lat_pt, 0.5 * np.pi, atol) or np.isclose(
-        lat_pt, -0.5 * np.pi, atol
-    )
+    return np.isclose(abs(lat_pt), 0.5 * np.pi, rtol=0.0, atol=atol)
 
 
 def make_setter(key: str):

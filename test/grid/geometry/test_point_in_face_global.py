@@ -143,6 +143,8 @@ def test_tiny_edge_does_not_capture_the_sphere():
     points = _unit(rng.normal(size=(3000, 3)))
     hits = [_point_in_polygon_sphere(q, polygon) != _LOC_OUTSIDE for q in points]
     assert not any(hits)
+    # Random sampling won't find the tiny band around the opposite direction.
+    assert _point_in_polygon_sphere(-_unit(polygon[0] + polygon[1]), polygon) == _LOC_OUTSIDE
 
 
 @pytest.mark.parametrize("scale", [1.0 - 1e-8, 1.0 + 1e-8])

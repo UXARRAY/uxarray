@@ -290,6 +290,47 @@ def test_face_bounds_contain_every_node(gridpath):
     nt.assert_allclose(triangles[:, 0], [75, 50, 58])
 
 
+def test_large_polar_triangles_without_high_latitude_edges():
+    for sign in (1, -1):
+        vertices = [[0, sign * 30], [120, sign * 30], [-120, sign * 30]]
+        for ring in (vertices, vertices[::-1]):
+            grid = ux.Grid.from_face_vertices(ring, latlon=True)
+            nt.assert_allclose(grid.face_bounds_lat[0], sorted([sign * 30, sign * 90]))
+            nt.assert_allclose(grid.face_bounds_lon[0], [-180, 180])
+
+
+def test_bounds_include_small_great_circle_bulge():
+    grid = ux.Grid.from_face_vertices([[10, 45], [10.1, 45], [10.05, 44]], latlon=True)
+    # The normalized midpoint of the equal-latitude edge is its highest point.
+    lat = np.arctan(np.tan(np.deg2rad(45)) / np.cos(np.deg2rad(0.05)))
+    nt.assert_allclose(grid.bounds.values[0, 0, 1], lat, rtol=0, atol=1e-14)
+
+
+def test_pole_vertex_does_not_set_longitude():
+    grid = ux.Grid.from_face_vertices([[-130, 70], [-100, 70], [0, 90]], latlon=True)
+    nt.assert_allclose(grid.face_bounds_lon[0], [-130, -100])
+
+
+def test_arc_through_pole_uses_longitudes_of_other_edges():
+    vertices = np.array([[0, 60], [180, 60], [-90, 50]])
+    for ring in (vertices, vertices[::-1]):
+        for i in range(3):
+            grid = ux.Grid.from_face_vertices(np.roll(ring, i, axis=0), latlon=True)
+            nt.assert_allclose(np.rad2deg(grid.bounds.values[0]), [[50, 90], [180, 0]], atol=1e-12)
+
+
+def test_pole_latitude_tolerance_is_absolute():
+    from uxarray.grid.bounds import insert_pt_in_latlonbox
+
+    box = np.array([[-1.0, 1.0], [0.0, 1.0]])
+    for sign in (-1, 1):
+        for offset in (0.5 * ERROR_TOLERANCE, 2 * ERROR_TOLERANCE):
+            lat = sign * (np.pi / 2 - offset)
+            updated = insert_pt_in_latlonbox(box, np.array([lat, np.nan]))
+            expected = sign * np.pi / 2 if offset < ERROR_TOLERANCE else lat
+            assert updated[0, int(sign > 0)] == expected
+
+
 def test_face_reaching_both_polar_caps_checks_both_poles():
     """A face with a vertex near the north pole can still contain the south pole."""
     face = [[0.0, 85.0], [120.0, -82.0], [240.0, -82.0]]

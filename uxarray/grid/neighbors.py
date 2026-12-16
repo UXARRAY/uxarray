@@ -881,11 +881,12 @@ class SpatialHash:
         # Hash grid size
         self._dh = self._hash_cell_size()
 
-        # Lower left corner of the hash grid
-        lon_min = np.deg2rad(self._source_grid.node_lon.min().to_numpy())
-        lat_min = np.deg2rad(self._source_grid.node_lat.min().to_numpy())
-        lon_max = np.deg2rad(self._source_grid.node_lon.max().to_numpy())
-        lat_max = np.deg2rad(self._source_grid.node_lat.max().to_numpy())
+        # Allocate bins for the boxes inserted into the hash. Great-circle
+        # edges and faces enclosing a pole can extend beyond their vertices.
+        lon_bounds = self._source_grid.face_bounds_lon.to_numpy()
+        lat_bounds = self._source_grid.face_bounds_lat.to_numpy()
+        lon_min, lon_max = np.deg2rad([np.min(lon_bounds), np.max(lon_bounds)])
+        lat_min, lat_max = np.deg2rad([np.min(lat_bounds), np.max(lat_bounds)])
 
         self._xmin = lon_min - self._dh
         self._ymin = lat_min - self._dh

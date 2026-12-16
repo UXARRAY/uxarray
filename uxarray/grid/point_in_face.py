@@ -23,9 +23,9 @@ _LOC_INSIDE = 1
 _LOC_ON_VERTEX = 2
 _LOC_ON_EDGE = 3
 
-_VERTEX_TOL = 1e-12
-# Half-width of the on-edge band in radians, independent of edge length.
+# Angular uncertainty in a stored unit vector, independent of edge length.
 _EDGE_TOL_RAD = 1e-12
+_FLOAT32_EDGE_TOL_RAD = 4.0 * np.finfo(np.float32).eps
 
 
 @njit(cache=True, inline="always")
@@ -41,6 +41,7 @@ def _dot_hilo(ax, ay, az, alx, aly, alz, bx, by, bz, blx, bly, blz):
 
 @njit(cache=True, inline="always")
 def _on_edge(
+    angular_tol,
     orient,
     nx,
     ny,
@@ -61,7 +62,7 @@ def _on_edge(
     vly,
     vlz,
 ):
-    """True if q is within ``_EDGE_TOL_RAD`` of the minor arc a -> b.
+    """True if q is within ``angular_tol`` radians of the minor arc a -> b.
 
     Takes n = a x b, u = q x a, v = q x b and orient = n . q. Each test is
     |n| times the sine of an angle, so a tolerance scaled by |n| is the same
@@ -70,7 +71,7 @@ def _on_edge(
     norm = math.sqrt(nx * nx + ny * ny + nz * nz)
     if not norm > 0.0:
         return False
-    tol = _EDGE_TOL_RAD * norm
+    tol = angular_tol * norm
     if abs(orient) > tol:
         return False
     # -(q x a) . (a x b) = q.b - (a.b)(q.a): negative means q is before a.
@@ -114,13 +115,16 @@ def _classify_polygon_nodes(q, nodes_idx, node_x, node_y, node_z):
     if n < 3:
         return _LOC_OUTSIDE
 
+    # Lon/lat and XYZ can describe the same boundary but round differently
+    # when stored in float32. Keep the narrow band for float64 meshes.
+    angular_tol = _FLOAT32_EDGE_TOL_RAD if node_x.itemsize == 4 else _EDGE_TOL_RAD
     # Access coordinates by node index and use scalar tuples, not per-face arrays.
     for i in range(n):
         idx = i if nodes_idx is None else nodes_idx[i]
         dx = node_x[idx] - q[0]
         dy = node_y[idx] - q[1]
         dz = node_z[idx] - q[2]
-        if dx * dx + dy * dy + dz * dz < _VERTEX_TOL * _VERTEX_TOL:
+        if dx * dx + dy * dy + dz * dz < angular_tol * angular_tol:
             return _LOC_ON_VERTEX
 
     # u = q x a carries over as v = q x b of the previous edge, so each edge
@@ -139,6 +143,7 @@ def _classify_polygon_nodes(q, nodes_idx, node_x, node_y, node_z):
         numerator = _normal_dot_value(nx, ny, nz, lx, ly, lz, q[0], q[1], q[2])
         vx, vy, vz, vlx, vly, vlz = accucross(q[0], q[1], q[2], b[0], b[1], b[2])
         if _on_edge(
+            angular_tol,
             numerator,
             nx,
             ny,
@@ -158,7 +163,9 @@ def _classify_polygon_nodes(q, nodes_idx, node_x, node_y, node_z):
             vlx,
             vly,
             vlz,
-        ):
+        ) and (_numba_dot3(q, a) >= 0.0 or _numba_dot3(q, b) >= 0.0):
+            # At least one endpoint of a minor arc is within 90 degrees.
+            # Sine tests alone cannot separate a sub-tolerance edge from its antipode.
             return _LOC_ON_EDGE
         # (q x a) . (q x b) keeps its sign when |q| is not exactly 1.
         denominator = _dot_hilo(ux, uy, uz, ulx, uly, ulz, vx, vy, vz, vlx, vly, vlz)
@@ -181,10 +188,20 @@ def _classify_polygon_nodes(q, nodes_idx, node_x, node_y, node_z):
     return _LOC_INSIDE if winding * np.sign(area) > math.pi else _LOC_OUTSIDE
 
 
+@njit(cache=True)
+def _face_nodes(row, n):
+    """Use a view on packed rows; skip any interspersed fill on other rows."""
+    if n < row.size:
+        for i in range(n):
+            if row[i] == INT_FILL_VALUE:
+                return row[row != INT_FILL_VALUE]
+    return row[:n]
+
+
 def _point_in_face_from_grid(point: np.ndarray, grid: Grid, fidx: int):
     """Test a grid face through the node-index-based spherical predicate."""
     n_nodes = grid.n_nodes_per_face[fidx].item()
-    nodes_idx = grid.face_node_connectivity[fidx][:n_nodes].values
+    nodes_idx = _face_nodes(grid.face_node_connectivity[fidx].values, n_nodes)
     return _point_in_face(
         point, nodes_idx, grid.node_x.values, grid.node_y.values, grid.node_z.values
     )
@@ -275,7 +292,7 @@ def _set_faces_containing_point(
     count = 0
     for k in range(candidate_indices.shape[0]):
         fidx = candidate_indices[k]
-        nodes_idx = face_node_connectivity[fidx][: n_nodes_per_face[fidx]]
+        nodes_idx = _face_nodes(face_node_connectivity[fidx], n_nodes_per_face[fidx])
         if _point_in_face(point, nodes_idx, node_x, node_y, node_z):
             # Numba does not bounds-check, so never write past the row.
             if count < width:
@@ -457,9 +474,15 @@ def _point_in_face_query(
     if pts.ndim == 1:
         pts = pts[np.newaxis, :]
 
-    # The k-d tree radius and the predicate tolerances assume unit vectors.
-    norms = np.linalg.norm(pts, axis=1, keepdims=True)
-    pts = np.divide(pts, norms, out=pts.copy(), where=norms > 0)
+    if not pts.size:
+        return np.empty((0, 1), dtype=INT_DTYPE), np.empty(0, dtype=INT_DTYPE)
+    # Scale first so squaring very large or tiny Cartesian inputs cannot
+    # overflow or underflow. A zero vector has no direction on the sphere.
+    scales = np.abs(pts).max(axis=1, keepdims=True)
+    if not np.all(np.isfinite(scales)) or np.any(scales == 0):
+        raise ValueError("Spherical point queries require finite, nonzero coordinates.")
+    pts = pts / scales
+    pts /= np.linalg.norm(pts, axis=1, keepdims=True)
 
     # Cull with k-d tree: a face can only contain a point if
     # the point is within max_face_radius of the face's center.

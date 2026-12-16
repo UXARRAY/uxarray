@@ -22,325 +22,113 @@ from uxarray.grid.utils import (
     all_elements_nan,
     any_close_lat,
 )
+from uxarray.utils.computing import accucross
 from uxarray.utils.parallel import parallel_njit
-
-# Constants for the accurate GCA bounds path.
-
-# Latitude snap tolerance (degrees): if the GCA arc extreme is within this
-# distance of a vertex latitude, snap to the vertex value so that the bounds
-# remain tight and vertex-aligned.
-_SNAP_TOL_DEG = 1e-4
-
-# Faces reaching past this latitude are checked for an enclosed pole.
-_POLAR_CAP_Z = math.sin(math.radians(80.0))
-
-# Face location bit flags used by _face_location_info; a face reaching both
-# polar caps carries both.
-_FACE_LOC_LOCAL = 0
-_FACE_LOC_NORTH_POLAR = 1
-_FACE_LOC_SOUTH_POLAR = 2
 
 _NORTH_POLE = np.array([0.0, 0.0, 1.0])
 _SOUTH_POLE = np.array([0.0, 0.0, -1.0])
 
 
-# Per-face GCA bounds helpers (accurate path).
-
-
 @njit(cache=True)
-def _face_location_info(face_vertices, polar_cap_z):
-    """Classify a face and return (label, z_min, z_max).
+def _gca_face_bounds(verts):
+    """Latitude and longitude bounds in radians of an ordered minor-arc ring."""
+    lat_min, lat_max = math.pi / 2, -math.pi / 2
+    pole_cut = -1
+    opposite_poles = False
+    for i in range(len(verts)):
+        a, b = verts[i - 1], verts[i]
+        r = math.hypot(b[0], b[1])
+        lat = math.atan2(b[2], r)
+        lat_min, lat_max = min(lat_min, lat), max(lat_max, lat)
 
-    Iterates over each great-circle edge, finding the interior z-extremum that
-    the arc can reach beyond its endpoints, and compares the overall z range
-    against the polar-cap threshold.
+        if r <= 1e-15:
+            pole_cut = (i + 1) % len(verts)
+            if math.hypot(a[0], a[1]) <= 1e-15 and a[2] * b[2] < 0.0:
+                opposite_poles = True
 
-    Parameters
-    ----------
-    face_vertices : np.ndarray, shape (n, 3)
-        Unit-vector vertices of the face.
-    polar_cap_z : float
-        sin(polar_cap_latitude); faces whose z-range crosses ±polar_cap_z are
-        classified as polar candidates.
+        # n x a and n x b are the forward tangents at the endpoints. If
+        # their z components have opposite signs, the arc contains the
+        # latitude extremum of its great circle. Keep it even on short arcs.
+        nx, ny, nz, lx, ly, lz = accucross(a[0], a[1], a[2], b[0], b[1], b[2])
+        nx, ny, nz = nx + lx, ny + ly, nz + lz
+        start = nx * a[1] - ny * a[0]
+        end = nx * b[1] - ny * b[0]
+        if start * end < 0.0 and abs(nz) <= 1e-15 * math.hypot(nx, ny):
+            pole_cut = i  # this edge runs over a pole
+        if start > 0.0 and end < 0.0:
+            lat_max = max(lat_max, math.atan2(math.hypot(nx, ny), abs(nz)))
+        elif start < 0.0 and end > 0.0:
+            lat_min = min(lat_min, -math.atan2(math.hypot(nx, ny), abs(nz)))
 
-    Returns
-    -------
-    label : int
-        _FACE_LOC_LOCAL, or a bitwise OR of _FACE_LOC_NORTH_POLAR and
-        _FACE_LOC_SOUTH_POLAR for each polar cap the face reaches.
-    z_min : float
-    z_max : float
-    """
-    n = face_vertices.shape[0]
-    z_max = -np.inf
-    z_min = np.inf
+    # There is no unique minor arc between opposite poles. Longitude cannot
+    # exclude candidates for this edge (e.g. a hemisphere in a spatial hash).
+    if opposite_poles:
+        return -math.pi / 2, math.pi / 2, 0.0, 2 * math.pi
 
-    for i in range(n):
-        j = (i + 1) % n
-        x1 = face_vertices[i]
-        x2 = face_vertices[j]
-        z1 = x1[2]
-        z2 = x2[2]
-        d = x1[0] * x2[0] + x1[1] * x2[1] + x1[2] * x2[2]
-
-        # Parameter along the arc at which z is extremal (matches C++ get_face_location_info).
-        denom = (z1 + z2) * (d - 1.0)
-        a_raw = (z1 * d - z2) / denom if denom != 0.0 else -1.0
-        a = min(max(a_raw, 0.0), 1.0)
-
-        one_a = 1.0 - a
-        y0 = one_a * x1[0] + a * x2[0]
-        y1 = one_a * x1[1] + a * x2[1]
-        y2 = one_a * x1[2] + a * x2[2]
-        norm = math.sqrt(y0 * y0 + y1 * y1 + y2 * y2)
-        z_ext = y2 / norm
-
-        # Endpoints always count; an interior extremum widens the range.
-        z_max = max(z_max, z1, z2)
-        z_min = min(z_min, z1, z2)
-        if 0.0 < a_raw < 1.0:
-            z_max = max(z_max, z_ext)
-            z_min = min(z_min, z_ext)
-
-    label = _FACE_LOC_LOCAL
-    if z_max >= polar_cap_z:
-        label |= _FACE_LOC_NORTH_POLAR
-    if z_min <= -polar_cap_z:
-        label |= _FACE_LOC_SOUTH_POLAR
-    return label, z_min, z_max
-
-
-@njit(cache=True)
-def _lon_bounds_from_vertices(face_vertices):
-    """Compute (lon_min, lon_max) in degrees in [0, 360].
-
-    If the face crosses the antimeridian, returns lon_min > lon_max, which is
-    the uxarray wrap encoding (lon_min > lon_max signals antimeridian crossing
-    throughout the bounds and cross-section APIs). AccuSphGeom uses a union-of-
-    intervals convention instead; this function is needed to translate to the
-    uxarray encoding and cannot be removed without changing the bounds API.
-
-    The largest-gap algorithm is standard for antimeridian detection on a set
-    of vertex longitudes: the gap in sorted longitudes opposite the face
-    interior is the one the face does NOT span.
-    """
-    n = face_vertices.shape[0]
-    rad_to_deg = 180.0 / math.pi
-    lons = np.empty(n)
-    for i in range(n):
-        x = face_vertices[i]
-        lon = math.atan2(x[1], x[0]) * rad_to_deg
-        if lon < 0.0:
-            lon += 360.0
-        lons[i] = lon
-
-    lons_sorted = np.sort(lons)
-
-    # Find the largest gap (including the wrap gap from last to first + 360).
-    best_gap = 360.0 - (lons_sorted[n - 1] - lons_sorted[0])
-    best_idx = -1  # -1 means the best gap is the wrap gap
-    for i in range(n - 1):
-        gap = lons_sorted[i + 1] - lons_sorted[i]
-        if gap > best_gap:
-            best_gap = gap
-            best_idx = i
-
-    if best_idx >= 0:
-        # A non-wrap gap beat the wrap gap — the face crosses the antimeridian.
-        return lons_sorted[best_idx + 1], lons_sorted[best_idx]
-    return lons_sorted[0], lons_sorted[n - 1]
-
-
-@njit(cache=True)
-def _generate_lat_lon_bounds_local(face_vertices, z_min, z_max, snap_tol_deg):
-    """Compute (lat_min, lat_max, lon_min, lon_max) in degrees for a non-polar face.
-
-    Uses the z-extrema already computed by ``_face_location_info`` for the
-    latitude bounds, snapping to vertex latitudes when within ``snap_tol_deg``
-    to keep bounds tight.
-
-    Parameters
-    ----------
-    face_vertices : np.ndarray, shape (n, 3)
-    z_min, z_max : float
-        Arc z-extrema from ``_face_location_info``.
-    snap_tol_deg : float
-        Tolerance in degrees for snapping to vertex latitudes.
-
-    Returns
-    -------
-    lat_min, lat_max, lon_min, lon_max : float
-        All in degrees; lon in [0, 360] with lon_min > lon_max for
-        antimeridian-crossing faces.
-    """
-    n = face_vertices.shape[0]
-    rad_to_deg = 180.0 / math.pi
-
-    ep_lat_max = -np.inf
-    ep_lat_min = np.inf
-    for i in range(n):
-        zc = face_vertices[i, 2]
-        if zc > 1.0:
-            zc = 1.0
-        elif zc < -1.0:
-            zc = -1.0
-        lat = math.asin(zc) * rad_to_deg
-        ep_lat_max = max(ep_lat_max, lat)
-        ep_lat_min = min(ep_lat_min, lat)
-
-    lon_min, lon_max = _lon_bounds_from_vertices(face_vertices)
-
-    zmx = min(z_max, 1.0)
-    zmn = max(z_min, -1.0)
-    lat_max = math.asin(zmx) * rad_to_deg
-    lat_min = math.asin(zmn) * rad_to_deg
-
-    # Snap arc extrema to vertex values when nearly equal — mask-based (matches C++).
-    snap_max = 1 if abs(lat_max - ep_lat_max) <= snap_tol_deg else 0
-    snap_min = 1 if abs(lat_min - ep_lat_min) <= snap_tol_deg else 0
-    lat_max = snap_max * ep_lat_max + (1 - snap_max) * lat_max
-    lat_min = snap_min * ep_lat_min + (1 - snap_min) * lat_min
-
-    return lat_min, lat_max, lon_min, lon_max
-
-
-@njit(cache=True)
-def _generate_lat_lon_bounds_pole(face_vertices, label, z_min, z_max, snap_tol_deg):
-    """Compute bounds for a polar-candidate face.
-
-    Checks whether the relevant pole (north or south) is inside the polygon
-    using the SPIP test. If the pole is not enclosed after all, falls back to
-    the local path.
-
-    Parameters
-    ----------
-    face_vertices : np.ndarray, shape (n, 3)
-    label : int
-        Bit flags from ``_face_location_info``; each flagged pole is tested.
-    z_min, z_max : float
-    snap_tol_deg : float
-
-    Returns
-    -------
-    lat_min, lat_max, lon_min, lon_max : float
-        Degrees; lon in [0, 360], antimeridian-crossing indicated by
-        lon_min > lon_max.
-    wraps : bool
-        True when the face spans the full longitude circle (pole inside face).
-    """
-    n = face_vertices.shape[0]
-    rad_to_deg = 180.0 / math.pi
-
-    north_loc = (
-        _point_in_polygon_sphere(_NORTH_POLE, face_vertices)
-        if label & _FACE_LOC_NORTH_POLAR
-        else _LOC_OUTSIDE
-    )
-    south_loc = (
-        _point_in_polygon_sphere(_SOUTH_POLE, face_vertices)
-        if label & _FACE_LOC_SOUTH_POLAR
-        else _LOC_OUTSIDE
-    )
-
-    if north_loc == _LOC_OUTSIDE and south_loc == _LOC_OUTSIDE:
-        a, b, c, d = _generate_lat_lon_bounds_local(
-            face_vertices, z_min, z_max, snap_tol_deg
-        )
-        return a, b, c, d, False
-
-    ep_lat_max = -np.inf
-    ep_lat_min = np.inf
-    for i in range(n):
-        zc = face_vertices[i, 2]
-        if zc > 1.0:
-            zc = 1.0
-        elif zc < -1.0:
-            zc = -1.0
-        lat = math.asin(zc) * rad_to_deg
-        ep_lat_max = max(ep_lat_max, lat)
-        ep_lat_min = min(ep_lat_min, lat)
-
-    lon_min, lon_max = _lon_bounds_from_vertices(face_vertices)
-
-    zmx = min(z_max, 1.0)
-    zmn = max(z_min, -1.0)
-    lat_max = math.asin(zmx) * rad_to_deg
-    lat_min = math.asin(zmn) * rad_to_deg
-
-    snap_max = 1 if abs(lat_max - ep_lat_max) <= snap_tol_deg else 0
-    snap_min = 1 if abs(lat_min - ep_lat_min) <= snap_tol_deg else 0
-    lat_max = snap_max * ep_lat_max + (1 - snap_max) * lat_max
-    lat_min = snap_min * ep_lat_min + (1 - snap_min) * lat_min
-
-    if north_loc != _LOC_OUTSIDE:
-        lat_max = 90.0
-    if south_loc != _LOC_OUTSIDE:
-        lat_min = -90.0
-    if north_loc == _LOC_INSIDE or south_loc == _LOC_INSIDE:
-        return lat_min, lat_max, 0.0, 360.0, True
-    return lat_min, lat_max, lon_min, lon_max, False
-
-
-@njit(cache=True, parallel=True)
-def _construct_face_bounds_array_gca(
-    face_node_connectivity,
-    n_nodes_per_face,
-    node_x,
-    node_y,
-    node_z,
-    polar_cap_z,
-    snap_tol_deg,
-):
-    """Parallel GCA bounds computation using the accurate local/polar-cap path.
-
-    Replaces ``_construct_face_bounds_array`` for the common case where all
-    edges are great-circle arcs (no ``is_latlonface`` or ``is_face_GCA_list``
-    overrides).
-
-    Parameters
-    ----------
-    face_node_connectivity : np.ndarray, shape (n_face, max_nodes)
-    n_nodes_per_face : np.ndarray, shape (n_face,)
-    node_x, node_y, node_z : np.ndarray, shape (n_node,)
-    polar_cap_z : float
-        Precomputed sin(polar_cap_latitude).
-    snap_tol_deg : float
-
-    Returns
-    -------
-    np.ndarray, shape (n_face, 2, 2)
-        [[lat_min, lat_max], [lon_min, lon_max]] in radians per face.
-    """
-    n_face = face_node_connectivity.shape[0]
-    bounds_array = np.empty((n_face, 2, 2), dtype=np.float64)
-    deg_to_rad = math.pi / 180.0
-
-    for face_idx in prange(n_face):
-        k = n_nodes_per_face[face_idx]
-        verts = np.empty((k, 3))
-        for vi in range(k):
-            node = face_node_connectivity[face_idx, vi]
-            verts[vi, 0] = node_x[node]
-            verts[vi, 1] = node_y[node]
-            verts[vi, 2] = node_z[node]
-
-        label, z_min, z_max = _face_location_info(verts, polar_cap_z)
-
-        if label == _FACE_LOC_LOCAL:
-            lat_min, lat_max, lon_min, lon_max = _generate_lat_lon_bounds_local(
-                verts, z_min, z_max, snap_tol_deg
-            )
+    # Longitude is monotone on each minor arc except at a pole, where it
+    # is undefined. Start just after such a cut if present: the other edges
+    # determine which longitude interval is covered, not the arbitrary
+    # longitude of a pole vertex or the +/-pi tie on an edge over a pole.
+    lon_min = lon_max = last_lon = unwrapped = 0.0
+    have_lon = False
+    for j in range(len(verts) + (pole_cut < 0)):
+        b = verts[(max(0, pole_cut) + j) % len(verts)]
+        if math.hypot(b[0], b[1]) <= 1e-15:
+            continue
+        lon = math.atan2(b[1], b[0])
+        if have_lon:
+            delta = lon - last_lon
+            if delta > math.pi:
+                delta -= 2 * math.pi
+            elif delta < -math.pi:
+                delta += 2 * math.pi
+            unwrapped += delta
+            lon_min, lon_max = min(lon_min, unwrapped), max(lon_max, unwrapped)
         else:
-            lat_min, lat_max, lon_min, lon_max, _ = _generate_lat_lon_bounds_pole(
-                verts, label, z_min, z_max, snap_tol_deg
-            )
+            lon_min = lon_max = unwrapped = lon
+            have_lon = True
+        last_lon = lon
 
-        bounds_array[face_idx, 0, 0] = lat_min * deg_to_rad
-        bounds_array[face_idx, 0, 1] = lat_max * deg_to_rad
-        bounds_array[face_idx, 1, 0] = lon_min * deg_to_rad
-        bounds_array[face_idx, 1, 1] = lon_max * deg_to_rad
+    # A ring in an open longitude semicircle cannot enclose a pole. This
+    # screen works for large faces too, regardless of their vertex latitudes.
+    if lon_max - lon_min >= math.pi - 1e-12:
+        north = _point_in_polygon_sphere(_NORTH_POLE, verts)
+        south = _point_in_polygon_sphere(_SOUTH_POLE, verts)
+        if north != _LOC_OUTSIDE:
+            lat_max = math.pi / 2
+        if south != _LOC_OUTSIDE:
+            lat_min = -math.pi / 2
+        if north == _LOC_INSIDE or south == _LOC_INSIDE:
+            return lat_min, lat_max, 0.0, 2 * math.pi
+    if lon_max - lon_min >= 2 * math.pi:
+        return lat_min, lat_max, 0.0, 2 * math.pi
+    return lat_min, lat_max, lon_min % (2 * math.pi), lon_max % (2 * math.pi)
 
-    return bounds_array
+
+@parallel_njit
+def _construct_face_bounds_array_gca(
+    face_node_connectivity, n_nodes_per_face, node_x, node_y, node_z
+):
+    """Bounds for faces with great-circle edges, in radians, shaped (face, lat/lon, min/max)."""
+    n_face = face_node_connectivity.shape[0]
+    bounds = np.empty((n_face, 2, 2), dtype=np.float64)
+    for face in prange(n_face):
+        k = n_nodes_per_face[face]
+        if k == 0:
+            bounds[face, :, :] = np.nan
+            continue
+        verts = np.empty((k, 3))
+        vi = 0
+        for node in face_node_connectivity[face]:
+            if node != INT_FILL_VALUE:
+                verts[vi, 0] = node_x[node]
+                verts[vi, 1] = node_y[node]
+                verts[vi, 2] = node_z[node]
+                vi += 1
+        lo, hi, west, east = _gca_face_bounds(verts)
+        bounds[face, 0, 0], bounds[face, 0, 1] = lo, hi
+        bounds[face, 1, 0], bounds[face, 1, 1] = west, east
+    return bounds
 
 
 def _populate_face_bounds(
@@ -410,15 +198,13 @@ def _populate_face_bounds(
     grid.normalize_cartesian_coordinates()
 
     if not is_latlonface and is_face_GCA_list is None:
-        # Pure GCA grid: use the accurate local/polar-cap path.
+        # Pure GCA grid: include arc extrema and any enclosed pole.
         bounds_array = _construct_face_bounds_array_gca(
             grid.face_node_connectivity.values,
             grid.n_nodes_per_face.values,
             grid.node_x.values,
             grid.node_y.values,
             grid.node_z.values,
-            _POLAR_CAP_Z,
-            _SNAP_TOL_DEG,
         )
     else:
         # Latlon or mixed-edge grids: use the existing path.
@@ -705,7 +491,6 @@ def _face_bounds_lon_degrees(bounds):
 @parallel_njit
 def _faces_with_nodes_within_box(
     face_node_connectivity,
-    n_nodes_per_face,
     node_lon,
     node_lat,
     lon_min,
@@ -717,7 +502,7 @@ def _faces_with_nodes_within_box(
 
     A face's bounds contain each of its nodes, so this is a necessary
     condition for the bounds to lie inside the box: it screens candidates
-    for :func:`_construct_face_bounds_array` without missing any face that
+    for :func:`_construct_face_bounds_array_gca` without missing any face that
     the exact test on bounds keeps. Longitudes are normalized to
     ``[-180, 180)`` as the bounds are.
 
@@ -743,12 +528,15 @@ def _faces_with_nodes_within_box(
 
     for face_idx in prange(n_face):
         inside = True
-        for i in range(n_nodes_per_face[face_idx]):
-            node = face_node_connectivity[face_idx, i]
+        for node in face_node_connectivity[face_idx]:
+            if node == INT_FILL_VALUE:
+                continue
             lat = node_lat[node]
             if lat < lat_min or lat > lat_max:
                 inside = False
                 break
+            if abs(lat) == 90.0:
+                continue  # a pole vertex has no longitude to screen
             lon = (node_lon[node] + 180.0) % 360.0 - 180.0
             if crosses_antimeridian:
                 # outside only in the gap between the two intervals
@@ -824,16 +612,11 @@ def insert_pt_in_latlonbox(old_box, new_pt, is_lon_periodic=True):
             # (numba complains about f-strings, so don't put `lon_pt` value in message.)
 
         # Check for pole points
-        is_pole_point = False
         if np.isnan(lon_pt) and any_close_lat(lat_pt, ERROR_TOLERANCE):
-            is_pole_point = True
-
-        if is_pole_point:
-            # Update latitude for pole points
-            if np.isclose(lat_pt, 0.5 * np.pi, ERROR_TOLERANCE):
-                latlon_box[0, 1] = 0.5 * np.pi  # Update max_lat for North Pole
-            elif np.isclose(lat_pt, -0.5 * np.pi, ERROR_TOLERANCE):
-                latlon_box[0, 0] = -0.5 * np.pi  # Update min_lat for South Pole
+            if lat_pt > 0.0:
+                latlon_box[0, 1] = 0.5 * np.pi
+            else:
+                latlon_box[0, 0] = -0.5 * np.pi
         else:
             # Update longitude range based on periodicity
             if not is_lon_periodic:
