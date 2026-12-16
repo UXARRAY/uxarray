@@ -244,6 +244,20 @@ def test_empty_subset(gridpath, datasetpath):
     assert set(res.dims) == set(arr.dims)
 
 
+@pytest.mark.parametrize("sel", [{"meshLayers": 0, "time": 0}, {"time": 0}, {}])
+def test_empty_subset_lazy_load(gridpath, datasetpath, sel):
+    """Empty subsets of lazily loaded data keep their shape when loaded (#1558)."""
+    uxds = ux.open_dataset(gridpath("ugrid", "geoflow-small", "grid.nc"),
+                           datasetpath("ugrid", "geoflow-small", "v1.nc"))
+    arr = uxds['v1'].isel(**sel)
+    res = arr.subset.bounding_box(lon_bounds=(-1000, -999), lat_bounds=(-1, 1))
+    shape, dims = res.shape, res.dims
+    assert res.size == 0
+    assert res.values.shape == shape
+    assert res.load().shape == shape
+    assert res.dims == dims
+
+
 def test_remap_kernel_selection():
     """The dense lookup table is only built when it is cheap in absolute terms,
     or small relative to the slice itself."""
