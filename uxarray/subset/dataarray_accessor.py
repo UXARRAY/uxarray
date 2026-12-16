@@ -26,6 +26,13 @@ class DataArraySubsetAccessor:
 
         return prefix + methods_heading
 
+    def _build_face_edge_connectivity_if_needed(self):
+        """Builds ``face_edge_connectivity`` for edge-centered data, since the
+        subset grid only stores the ``_subgrid_edge_indices`` used to slice
+        that data when the connectivity exists (see #1888)."""
+        if "n_edge" in self.uxda.dims:
+            _ = self.uxda.uxgrid.face_edge_connectivity
+
     def bounding_box(
         self,
         lon_bounds: tuple | list | np.ndarray,
@@ -56,6 +63,7 @@ class DataArraySubsetAccessor:
             - list/set of strings: Stores specified index types (valid values: "face", "edge", "node")
             - False: No index storage (default)
         """
+        self._build_face_edge_connectivity_if_needed()
         grid = self.uxda.uxgrid.subset.bounding_box(
             lon_bounds, lat_bounds, inverse_indices=inverse_indices
         )
@@ -65,8 +73,8 @@ class DataArraySubsetAccessor:
     def bounding_circle(
         self,
         center_coord: tuple | list | np.ndarray,
-        r: float | int,
-        element: str | None = "face centers",
+        r: float,
+        element: str = "face centers",
         inverse_indices: list[str] | set[str] | bool = False,
         **kwargs,
     ):
@@ -87,6 +95,7 @@ class DataArraySubsetAccessor:
             - list/set of strings: Stores specified index types (valid values: "face", "edge", "node")
             - False: No index storage (default)
         """
+        self._build_face_edge_connectivity_if_needed()
         grid = self.uxda.uxgrid.subset.bounding_circle(
             center_coord, r, element, inverse_indices=inverse_indices, **kwargs
         )
@@ -96,7 +105,7 @@ class DataArraySubsetAccessor:
         self,
         center_coord: tuple | list | np.ndarray,
         k: int,
-        element: str | None = "face centers",
+        element: str = "face centers",
         inverse_indices: list[str] | set[str] | bool = False,
         **kwargs,
     ):
@@ -118,6 +127,7 @@ class DataArraySubsetAccessor:
             - False: No index storage (default)
         """
 
+        self._build_face_edge_connectivity_if_needed()
         grid = self.uxda.uxgrid.subset.nearest_neighbor(
             center_coord, k, element, inverse_indices=inverse_indices, **kwargs
         )
@@ -157,7 +167,7 @@ class DataArraySubsetAccessor:
         Examples
         --------
         >>> # Extract data at 15.5°S latitude
-        >>> cross_section = uxda.cross_section.constant_latitude(lat=-15.5)
+        >>> cross_section = uxda.subset.constant_latitude(lat=-15.5)
 
         """
         if not self.uxda._face_centered():
@@ -213,7 +223,7 @@ class DataArraySubsetAccessor:
         Examples
         --------
         >>> # Extract data at 0° longitude
-        >>> cross_section = uxda.cross_section.constant_longitude(lon=0.0)
+        >>> cross_section = uxda.subset.constant_longitude(lon=0.0)
         """
         if not self.uxda._face_centered():
             raise DataCenteringError(
@@ -268,9 +278,7 @@ class DataArraySubsetAccessor:
         Examples
         --------
         >>> # Extract data between 30°S and 30°N latitude
-        >>> cross_section = uxda.cross_section.constant_latitude_interval(
-        ...     lats=(-30.0, 30.0)
-        ... )
+        >>> cross_section = uxda.subset.constant_latitude_interval(lats=(-30.0, 30.0))
         """
         faces = self.uxda.uxgrid.get_faces_between_latitudes(lats)
 
@@ -308,9 +316,7 @@ class DataArraySubsetAccessor:
         Examples
         --------
         >>> # Extract data between 0° and 45° longitude
-        >>> cross_section = uxda.cross_section.constant_longitude_interval(
-        ...     lons=(0.0, 45.0)
-        ... )
+        >>> cross_section = uxda.subset.constant_longitude_interval(lons=(0.0, 45.0))
         """
         faces = self.uxda.uxgrid.get_faces_between_longitudes(lons)
 

@@ -1,20 +1,24 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Mapping, Sequence, TypeAlias
+from typing import Any
 from warnings import warn
 
 import numpy as np
+import pandas as pd
 import xarray as xr
 
+from uxarray.core.dataarray import UxDataArray
 from uxarray.core.dataset import UxDataset
 from uxarray.core.utils import (
-    _map_dims_to_ugrid,
+    _get_grid,
+    _map_dataset_to_ugrid,
     _open_dataset_with_fallback,
     match_chunks_to_ugrid,
 )
-from uxarray.errors import GridInvalidError
+from uxarray.errors import GridInvalidError, GridsMismatchError, GridStructureError
 from uxarray.grid import Grid
 from uxarray.io._scrip import (
     _detect_multigrid,
@@ -25,18 +29,18 @@ from uxarray.io._scrip import (
 )
 
 __all__ = [
-    "open_grid",
-    "open_multigrid",
     "list_grid_names",
     "open_dataset",
+    "open_grid",
     "open_mfdataset",
+    "open_multigrid",
 ]
 
 
 def open_grid(
     grid_filename_or_obj: str | os.PathLike[Any] | dict | xr.Dataset,
     chunks=None,
-    use_dual: bool | None = False,
+    use_dual: bool = False,
     **kwargs: dict[str, Any],
 ):
     """Constructs and returns a ``Grid`` from a grid file.
@@ -62,6 +66,11 @@ def open_grid(
         See dask chunking for more details.
     use_dual : bool, optional
         Specify whether to use the primal (use_dual=False) or dual (use_dual=True) mesh if the file type is MPAS
+    merge_coincident_nodes : bool, default=True
+        Passed through ``**kwargs`` for dataset and file inputs. Set to False to
+        preserve original node connectivity, including faces that would acquire
+        nonconsecutive repeated corners after merging. Dual construction still
+        rejects referenced duplicates.
     **kwargs
         Additional arguments passed on to ``xarray.open_dataset``.
         Refer to the :func:`xarray docs <xarray.open_dataset>`
@@ -75,14 +84,17 @@ def open_grid(
     Examples
     --------
     >>> import uxarray as ux
+    >>> grid_path = ux.tutorial.file_path("outCSne30")
 
     Open a grid from a file path
 
-    >>> uxgrid = ux.open_grid("grid_filename.nc")
+    >>> uxgrid = ux.open_grid(grid_path)
+    >>> uxgrid.n_face
+    5400
 
     Lazily load grid variables using Dask
 
-    >>> uxgrid = ux.open_grid("grid_filename.nc", chunks=-1)
+    >>> uxgrid = ux.open_grid(grid_path, chunks=-1)
     """
     # Handle chunk-related kwargs first.
     data_chunks = kwargs.pop("data_chunks", None)
@@ -94,6 +106,7 @@ def open_grid(
     return_chunks = kwargs.pop("return_chunks", False)
     chunk_grid = kwargs.pop("chunk_grid", chunks is not None)
     grid_chunks = chunks if chunk_grid else None
+    merge_coincident_nodes = kwargs.pop("merge_coincident_nodes", True)
 
     grid = None
 
@@ -106,8 +119,14 @@ def open_grid(
         if os.path.isfile(nod2d_path) and os.path.isfile(elem2d_path):
             grid = Grid.from_dataset(grid_filename_or_obj)
         else:
+            _missing = []
+            if not os.path.isfile(nod2d_path):
+                _missing.append("'nod2d.out'")
+            if not os.path.isfile(elem2d_path):
+                _missing.append("'elem2d.out'")
             raise FileNotFoundError(
-                f"The directory '{grid_filename_or_obj}' must contain both 'nod2d.out' and 'elem2d.out'."
+                "open_grid(directory) expects FESOM2 ASCII dataset with 'nod2d.out' and 'elem2d.out' files, but "
+                f"got directory={os.path.abspath(grid_filename_or_obj)!r}, which is missing {' and '.join(_missing)}."
             )
 
     elif isinstance(grid_filename_or_obj, dict):
@@ -120,14 +139,29 @@ def open_grid(
 
     elif isinstance(grid_filename_or_obj, xr.Dataset):
         # Construct a grid from a dataset file
-        grid = Grid.from_dataset(grid_filename_or_obj, use_dual=use_dual)
+        grid = Grid.from_dataset(
+            grid_filename_or_obj,
+            use_dual=use_dual,
+            merge_coincident_nodes=merge_coincident_nodes,
+        )
 
     else:
         # Attempt to use Xarray directly for remaining input types
         grid_ds = _open_dataset_with_fallback(
             grid_filename_or_obj, chunks=grid_chunks, **kwargs
         )
-        grid = Grid.from_dataset(grid_ds, use_dual=use_dual)
+        grid = Grid.from_dataset(
+            grid_ds,
+            use_dual=use_dual,
+            merge_coincident_nodes=merge_coincident_nodes,
+        )
+
+    if grid.source_grid_spec == "Structured":
+        raise GridStructureError(
+            f"open_grid() is not intended for structured (lat/lon) grids or data, but "
+            f"received a grid with source_grid_spec={grid.source_grid_spec!r}. "
+            f"For structured grids, consider ux.Grid.from_structured() instead."
+        )
 
     # Return the grid (and chunks, if requested) in a consistent manner.
     if return_chunks:
@@ -136,8 +170,8 @@ def open_grid(
         return grid
 
 
-MaskValue: TypeAlias = Any | Sequence[Any]
-MaskActiveValue: TypeAlias = MaskValue | Mapping[str, MaskValue] | None
+type MaskValue = Any | Sequence[Any]
+type MaskActiveValue = MaskValue | Mapping[str, MaskValue] | None
 
 
 def open_multigrid(
@@ -188,6 +222,12 @@ def open_multigrid(
             mask_ds = xr.open_dataset(mask_filename)
             mask_ds_opened = True
 
+    # human-readable str telling what was provided to open_multigrid(). Useful for error messages.
+    if isinstance(grid_filename_or_obj, (str, os.PathLike)):
+        _provided_input_str = f"file, {os.path.abspath(grid_filename_or_obj)!r}"
+    else:
+        _provided_input_str = type(grid_filename_or_obj).__name__
+
     try:
         active_value_map: Mapping[str, MaskValue] | None = (
             mask_active_value if isinstance(mask_active_value, Mapping) else None
@@ -236,8 +276,8 @@ def open_multigrid(
         if format_type == "single_scrip":
             if gridnames is not None and "grid" not in gridnames:
                 raise ValueError(
-                    f"Requested grids {gridnames} not found. "
-                    "This file contains a single grid named 'grid'."
+                    f"Requested grids (gridnames={gridnames}) not found in the provided {_provided_input_str}, "
+                    "in open_multigrid(). Only 'grid' is available in single-grid SCRIP files."
                 )
             grid_ds_ugrid, source_dims_dict = _read_scrip(grid_ds)
             return {
@@ -249,7 +289,9 @@ def open_multigrid(
             }
 
         if not grids_dict:
-            raise GridInvalidError(f"No grids detected in file: {grid_filename_or_obj}")
+            raise GridInvalidError(
+                f"Failed to detect any grids in the provided {_provided_input_str}, in open_multigrid()."
+            )
 
         available_grids = list(grids_dict.keys())
 
@@ -265,7 +307,8 @@ def open_multigrid(
             for name in requested:
                 if name not in grids_dict:
                     raise ValueError(
-                        f"Grid '{name}' not found. Available grids: {available_grids}"
+                        f"open_multigrid() grid '{name}' not found in the provided {_provided_input_str}, "
+                        f"in open_multigrid(). Available grids: {available_grids}"
                     )
                 grids_to_load.append(name)
 
@@ -293,9 +336,14 @@ def open_multigrid(
                     active_indices = np.flatnonzero(active_mask)
                     grid = grid.isel(n_face=active_indices)
                 else:
+                    _provided_mask_str = (
+                        f"file, {os.path.abspath(mask_filename)!r}"
+                        if isinstance(mask_filename, (str, os.PathLike))
+                        else type(mask_filename).__name__
+                    )
                     warn(
-                        f"Mask variable '{mask_var}' not found in mask file; "
-                        f"grid '{grid_name}' will be returned without masking."
+                        f"Mask variable {mask_var!r} not found in the provided mask {_provided_mask_str}. "
+                        f"Grid {grid_name!r} will be returned without masking."
                     )
 
             loaded_grids[grid_name] = grid
@@ -345,36 +393,44 @@ def list_grid_names(
 
 
 def open_dataset(
-    grid_filename_or_obj: str | os.PathLike[Any] | dict | xr.Dataset,
+    grid_filename_or_obj: str | os.PathLike[Any] | dict | xr.Dataset | Grid,
     filename_or_obj: str | os.PathLike[Any] | xr.Dataset | None = None,
     chunks=None,
     chunk_grid: bool = True,
-    use_dual: bool | None = False,
+    use_dual: bool = False,
     grid_kwargs: dict[str, Any] | None = None,
     **kwargs: dict[str, Any],
 ) -> UxDataset:
-    """Wraps ``xarray.open_dataset()`` for loading in a dataset paired with a grid file.
+    """Wraps ``xarray.open_dataset()`` for loading data paired with an unstructured grid.
 
     Parameters
     ----------
-    grid_filename_or_obj : str | os.PathLike[Any] | dict | xr.Dataset
-        Grid information for the ``UxDataset``. Strings and Path objects are interpreted as a path to a grid
-        file. Xarray Datasets assume that each member variable is in the UGRID conventions and will be used to
-        create a ``ux.Grid``. Similarly, a dictionary containing UGRID variables can be used to create a
-        ``ux.Grid``. A path to a directory containing grid files (e.g. a FESOM2 ASCII grid) is also accepted,
-        but only when ``filename_or_obj`` is provided; directory input is not supported in the single-argument
-        form below.
+    grid_filename_or_obj : str | os.PathLike[Any] | dict | xr.Dataset | Grid
+        Specifies the unstructured grid toplogy.
+
+        - Strings and Path objects are interpreted as a path to a grid file.
+          A path to a directory containing grid files (e.g. a FESOM2 ASCII grid) is also accepted.
+          but only when ``filename_or_obj`` is also provided to separately specify the dataset data.
+        - A dict must specify UGRID variables ``node_lon``, ``node_lat``, and ``face_node_connectivity``,
+          as per :meth:`uxarray.Grid.from_topology`.
+        - An ``xarray.Dataset`` must contain grid information in any supported unstructured format.
+        - An existing ``ux.Grid`` is attached directly without reconstructing or modifying it,
+          allowing its cached properties to be shared across datasets.
+
+        Also specifies the dataset data if ``filename_or_obj`` is not provided. This single-argument
+        form requires ``grid_filename_or_obj`` to be a string, Path, or ``xarray.Dataset``, and causes
+        the resulting dataset to be populated with all variables it contains, including grid variables.
     filename_or_obj : str | os.PathLike[Any] | xr.Dataset, optional
         String or Path object as a path to a netCDF file or an OpenDAP URL that
         stores the actual data set, or an already-open ``xarray.Dataset``. It
         is the same ``filename_or_obj`` in ``xarray.open_dataset``. If omitted,
-        ``grid_filename_or_obj`` is also used as the data source, allowing a
-        combined grid-and-data file or ``xarray.Dataset`` to be opened with a
-        single argument. In this single-argument form the file is used to build
-        the grid and also treated as data; all variables it contains, including
-        grid variables, will be included as data.
+        ``grid_filename_or_obj`` is also used as the data source instead.
     chunks : int, dict, 'auto' or None, default: None
-        If provided, used to load the grid into dask arrays.
+        If provided, used to load file-based data into dask arrays. For an
+        ``xarray.Dataset`` data input, this parameter is applied when
+        ``grid_filename_or_obj`` is an existing ``Grid``. In that case, the
+        chunks apply to the returned ``UxDataset``; the input dataset retains
+        its original dimensions, values, and chunking.
 
         - ``chunks="auto"`` will use dask ``auto`` chunking taking into account the
           engine preferred chunks.
@@ -384,12 +440,21 @@ def open_dataset(
         - ``chunks={}`` loads the data with dask using the engine's preferred chunk
           size, generally identical to the format's chunk size. If not available, a
           single chunk for all arrays.
+
     chunk_grid : bool, default: True
-        If valid chunks are passed in, determines whether to also apply the same chunks to the attached ``Grid``
+        If valid chunks are passed in, determines whether to also apply the same
+        chunks when constructing a ``Grid``. An existing ``Grid`` is reused
+        unchanged, including its chunking. With an existing ``Grid``, passing
+        non-None ``chunks`` and ``chunk_grid=True`` raises ``ValueError``.
+        Set ``chunk_grid=False`` to chunk only the data, or call ``Grid.chunk()``
+        explicitly before opening data to change the grid's chunking.
     use_dual : bool, optional
-        Specify whether to use the primal (use_dual=False) or dual (use_dual=True) mesh if the file type is MPAS
+        Specify whether to use the primal (use_dual=False) or dual (use_dual=True) mesh if the file type is MPAS.
+        ``use_dual=True`` is not supported for an existing ``Grid``; select
+        the desired mesh when constructing the grid.
     grid_kwargs : dict, optional
         Additional arguments passed on to ``ux.open_grid`` when opening up a Grid File.
+        Must be empty or ``None`` when passing an existing ``Grid``.
     **kwargs
         Additional arguments passed on to ``xarray.open_dataset``.
         Refer to the :func:`xarray docs <xarray.open_dataset>`
@@ -397,9 +462,17 @@ def open_dataset(
 
     Returns
     -------
-
     uxds : uxarray.UxDataset
         Dataset with linked `uxgrid` property of type `Grid`.
+
+    Raises
+    ------
+    ValueError
+        If ``filename_or_obj`` is omitted and ``grid_filename_or_obj`` is a directory.
+    TypeError
+        If ``filename_or_obj`` is omitted and ``grid_filename_or_obj`` is not a path or ``xarray.Dataset``.
+    uxarray.errors.GridInvalidError
+        If no supported grid format can be detected in the grid input.
 
     Notes
     -----
@@ -410,14 +483,38 @@ def open_dataset(
 
     Examples
     --------
-    Open a dataset with a grid file and data file
-
     >>> import uxarray as ux
-    >>> ux_ds = ux.open_dataset("grid_file.nc", "data_file.nc")
+    >>> grid_path = ux.tutorial.file_path("outCSne30-vortex", "grid")
+    >>> data_path = ux.tutorial.file_path("outCSne30-vortex", "data")
+    >>> combined_path = ux.tutorial.file_path("mpas-QU-oQU480", "grid")
+    >>> other_path = ux.tutorial.file_path("outCSne30-timeseries", "data")
 
-    Open a dataset stored in a single combined grid-and-data file
+    1. Open a dataset with a grid file and data file
 
-    >>> ux_ds = ux.open_dataset("combined_file.nc")
+    >>> ux_ds = ux.open_dataset(grid_path, data_path)
+    >>> ux_ds["psi"].dims
+    ('n_face',)
+
+    2. Open a dataset stored in a single combined grid-and-data file
+
+    >>> ux_ds = ux.open_dataset(combined_path)
+    >>> "bottomDepth" in ux_ds
+    True
+
+    Or from an already-open combined ``xarray.Dataset``
+
+    >>> import xarray as xr
+    >>> ux_ds = ux.open_dataset(xr.open_dataset(combined_path))
+    >>> "bottomDepth" in ux_ds
+    True
+
+    3. Reuse one grid for two data files on the same mesh
+
+    >>> uxgrid = ux.open_grid(grid_path)
+    >>> vortex = ux.open_dataset(uxgrid, data_path)
+    >>> other = ux.open_dataset(uxgrid, other_path)
+    >>> vortex.uxgrid is other.uxgrid
+    True
     """
     if grid_kwargs is None:
         grid_kwargs = {}
@@ -426,7 +523,8 @@ def open_dataset(
         if isinstance(grid_filename_or_obj, (str, os.PathLike)):
             if os.path.isdir(grid_filename_or_obj):
                 raise ValueError(
-                    "ux.open_dataset() with a single directory argument is not supported. "
+                    "ux.open_dataset(arg0) with no other arguments and arg0 a single directory is not supported, "
+                    f"but got arg0 indicating path to directory: {os.path.abspath(grid_filename_or_obj)!r}."
                     "Supply a path to a grid file instead. Directory-based grids (e.g. a "
                     "FESOM2 ASCII grid) are only recognized when a separate data file is "
                     "also provided, i.e. ux.open_dataset(grid_directory, data_file)."
@@ -440,28 +538,44 @@ def open_dataset(
         elif isinstance(grid_filename_or_obj, xr.Dataset):
             ds = grid_filename_or_obj
         else:
-            raise ValueError(
-                "If filename_or_obj is omitted, grid_filename_or_obj must be a file path or xarray.Dataset."
+            raise TypeError(
+                "Expected grid_filename_or_obj to be a file path or xarray.Dataset when filename_or_obj "
+                f"is not provided, but got type(grid_filename_or_obj)={type(grid_filename_or_obj)}, "
+                "in ux.open_dataset(grid_filename_or_obj, filename_or_obj=None)."
             )
 
-        uxgrid, _ = _get_grid(ds, chunks, chunk_grid, use_dual, grid_kwargs, **kwargs)
+        uxgrid, _ = _get_grid(
+            ds, chunks, chunk_grid, use_dual, grid_kwargs, _fname="ux.open_dataset"
+        )
         filename_or_obj = grid_filename_or_obj
     else:
         # Construct a Grid, validate parameters, and correct chunks
         uxgrid, corrected_chunks = _get_grid(
-            grid_filename_or_obj, chunks, chunk_grid, use_dual, grid_kwargs, **kwargs
+            grid_filename_or_obj,
+            chunks,
+            chunk_grid,
+            use_dual,
+            grid_kwargs,
+            _fname="ux.open_dataset",
         )
 
         # Load the data as a Xarray Dataset
         if isinstance(filename_or_obj, xr.Dataset):
             ds = filename_or_obj
+            if isinstance(grid_filename_or_obj, Grid) and corrected_chunks is not None:
+                data_chunks = corrected_chunks
+                if isinstance(data_chunks, dict):
+                    data_chunks = {
+                        dim: size for dim, size in data_chunks.items() if dim in ds.dims
+                    }
+                ds = ds.chunk(data_chunks)
         else:
             ds = _open_dataset_with_fallback(
                 filename_or_obj, chunks=corrected_chunks, **kwargs
             )
 
     # Map original dimensions to the UGRID conventions
-    ds = _map_dims_to_ugrid(ds, uxgrid._source_dims_dict, uxgrid)
+    ds = _map_dataset_to_ugrid(ds, uxgrid, _fname="ux.open_dataset")
 
     # Create a UXarray Dataset by linking the Xarray Dataset with a UXarray Grid
     source_datasets = (
@@ -472,28 +586,34 @@ def open_dataset(
 
 
 def open_mfdataset(
-    grid_filename_or_obj: str | os.PathLike[Any] | dict | xr.Dataset,
+    grid_filename_or_obj: str | os.PathLike[Any] | dict | xr.Dataset | Grid,
     paths: str | os.PathLike,
     chunks=None,
     chunk_grid: bool = True,
-    use_dual: bool | None = False,
+    use_dual: bool = False,
     grid_kwargs: dict[str, Any] | None = None,
     **kwargs: dict[str, Any],
 ) -> UxDataset:
-    """Wraps ``xarray.open_dataset()`` to support reading in a grid and
+    """Wraps ``xarray.open_mfdataset()`` to support reading in a grid and
     multiple data files together.
 
     Parameters
     ----------
-    grid_filename_or_obj : str | os.PathLike[Any] | dict | xr.dataset
-        Strings and Path objects are interpreted as a path to a grid file. Xarray Datasets assume that
-        each member variable is in the UGRID conventions and will be used to create a ``ux.Grid``. Similarly, a dictionary
-        containing UGRID variables can be used to create a ``ux.Grid``
+    grid_filename_or_obj : str | os.PathLike[Any] | dict | xr.Dataset | Grid
+        Specifies the unstructured grid topology.
+
+        - Strings and Path objects are interpreted as a path to a grid file.
+        - A dict must specify UGRID variables ``node_lon``, ``node_lat``, and ``face_node_connectivity``,
+          as per :meth:`uxarray.Grid.from_topology`.
+        - An ``xarray.Dataset`` must contain grid information in any supported unstructured format.
+        - An existing ``ux.Grid`` is attached directly without reconstructing or modifying it,
+          allowing its cached properties to be shared across datasets.
+
     paths : string, required
         Either a string glob in the form ``"path/to/my/files/*.nc"`` or an explicit
         list of files to open. It is the same ``paths`` in ``xarray.open_mfdataset``.
     chunks : int, dict, 'auto' or None, default: None
-        If provided, used to load the grid into dask arrays.
+        If provided, used to load the data into dask arrays.
 
         - ``chunks="auto"`` will use dask ``auto`` chunking taking into account the
           engine preferred chunks.
@@ -503,12 +623,21 @@ def open_mfdataset(
         - ``chunks={}`` loads the data with dask using the engine's preferred chunk
           size, generally identical to the format's chunk size. If not available, a
           single chunk for all arrays.
+
     chunk_grid : bool, default: True
-        If valid chunks are passed in, determines whether to also apply the same chunks to the attached ``Grid``
+        If valid chunks are passed in, determines whether to also apply the same
+        chunks when constructing a ``Grid``. An existing ``Grid`` is reused
+        unchanged, including its chunking. With an existing ``Grid``, passing
+        non-None ``chunks`` and ``chunk_grid=True`` raises ``ValueError``.
+        Set ``chunk_grid=False`` to chunk only the data, or call ``Grid.chunk()``
+        explicitly before opening data to change the grid's chunking.
     use_dual : bool, optional
-        Specify whether to use the primal (use_dual=False) or dual (use_dual=True) mesh if the file type is mpas
+        Specify whether to use the primal (use_dual=False) or dual (use_dual=True) mesh if the file type is MPAS.
+        ``use_dual=True`` is not supported for an existing ``Grid``; select
+        the desired mesh when constructing the grid.
     grid_kwargs : dict, optional
         Additional arguments passed on to ``ux.open_grid`` when opening up a Grid File.
+        Must be empty or ``None`` when passing an existing ``Grid``.
     **kwargs
         Additional arguments passed on to ``xarray.open_mfdataset``.
         Refer to the :func:`xarray docs <xarray.open_mfdataset>`
@@ -516,84 +645,114 @@ def open_mfdataset(
 
     Returns
     -------
-
-    object : uxarray.UxDataset
+    uxds : uxarray.UxDataset
         Dataset with the unstructured grid.
 
     Examples
     --------
-
     Open grid file along with multiple data files (two or more)
 
     >>> import uxarray as ux
+    >>> grid_path = ux.tutorial.file_path("quad-hexagon-random", "grid")
+    >>> data_paths = ux.tutorial.file_paths("quad-hexagon-random")
+    >>> data_dir = data_paths[0].parent
 
-    1. Open from an explicit list of dataset files
+    1. Open from an explicit list of files containing different variables
 
-    >>> ux_ds = ux.open_mfdataset(
-    ...     "grid_filename.g", "grid_filename_vortex_1.nc", "grid_filename_vortex_2.nc"
-    ... )
+    >>> ux_ds = ux.open_mfdataset(grid_path, data_paths)
+    >>> sorted(ux_ds.data_vars)
+    ['random_data_edge', 'random_data_face', 'random_data_node']
 
-    2. Open from a string glob
+    2. Open from a string glob matching the same files
 
-    >>> ux_ds = ux.open_mfdataset("grid_filename.g", "grid_filename_vortex_*.nc")
+    >>> ux_ds = ux.open_mfdataset(grid_path, f"{data_dir}/random-*-data.nc")
+    >>> sorted(ux_ds.data_vars)
+    ['random_data_edge', 'random_data_face', 'random_data_node']
+
+    3. Reuse an existing grid with the same data files
+
+    >>> uxgrid = ux.open_grid(grid_path)
+    >>> ux_ds = ux.open_mfdataset(uxgrid, data_paths)
+    >>> ux_ds.uxgrid is uxgrid
+    True
     """
     if grid_kwargs is None:
         grid_kwargs = {}
 
     # Construct a Grid, validate parameters, and correct chunks
     uxgrid, corrected_chunks = _get_grid(
-        grid_filename_or_obj, chunks, chunk_grid, use_dual, grid_kwargs, **kwargs
+        grid_filename_or_obj,
+        chunks,
+        chunk_grid,
+        use_dual,
+        grid_kwargs,
+        _fname="ux.open_mfdataset",
     )
 
     # Load the data as a Xarray Dataset
     ds = xr.open_mfdataset(paths, chunks=corrected_chunks, **kwargs)
 
     # Map original dimensions to the UGRID conventions
-    ds = _map_dims_to_ugrid(ds, uxgrid._source_dims_dict, uxgrid)
+    ds = _map_dataset_to_ugrid(ds, uxgrid, _fname="ux.open_mfdataset")
 
     # Create a UXarray Dataset by linking the Xarray Dataset with a UXarray Grid
     return UxDataset(ds, uxgrid=uxgrid, source_datasets=str(paths))
 
 
-def _get_grid(
-    grid_filename_or_obj, chunks, chunk_grid, use_dual, grid_kwargs, **kwargs
+def concat(
+    objs: Iterable[UxDataArray | UxDataset],
+    dim: Hashable | xr.Variable | xr.DataArray | pd.Index,
+    **kwargs: dict[str, Any],
 ):
-    """Utility function to validate the input parameters and return a Grid."""
-    if "latlon" in kwargs:
-        warn(
-            "'latlon is no longer a supported parameter",
-            DeprecationWarning,
-            stacklevel=2,
+    """concatenate uxarray objects along a new or existing dimension.
+
+    Parameters
+    ----------
+    objs : iterable of UxDataArray or UxDataset
+        uxarray objects to concatenate together. Each object is expected to
+        consist of variables and coordinates with matching shapes except for
+        along the concatenated dimension, and to have underlying grids which
+        compare as equal. The first object's uxgrid is attached to the result.
+    dim : Hashable or Variable or DataArray or pandas.Index
+        Name of the dimension to concatenate along. This can either be a new
+        dimension name, in which case it is added along axis=0, or an existing
+        dimension name, in which case the location of the dimension is
+        unchanged. If dimension is provided as a Variable, DataArray or Index, its name
+        is used as the dimension to concatenate along and the values are added
+        as a coordinate.
+    **kwargs : dict, optional
+        All additional kwargs forwarded directly to :func:`xarray.concat`.
+
+    Returns
+    -------
+    concatenated: type of objs
+        Concatenated uxarray object with the same type as the input objects.
+    """
+    objs = tuple(objs)
+    try:
+        ref_obj = objs[0]
+    except IndexError as err:
+        raise ValueError("concat requires at least one object to concatenate.") from err
+
+    result_type = type(ref_obj)
+    if not (
+        issubclass(result_type, (UxDataArray, UxDataset))
+        and all(isinstance(obj, result_type) for obj in objs)
+    ):
+        _types = {type(obj) for obj in objs}
+        raise TypeError(
+            "concat(objs, ...) expected either all UxDataArray "
+            f"or all UxDataset objs, but got types: {_types}."
         )
-        grid_kwargs["latlon"] = kwargs["latlon"]
 
-    grid_kwargs["data_chunks"] = chunks
-    grid_kwargs["chunk_grid"] = chunk_grid
-    grid_kwargs["return_chunks"] = True
-
-    # Create a Grid
-    return open_grid(grid_filename_or_obj, use_dual=use_dual, **grid_kwargs)
-
-
-def concat(objs, *args, **kwargs):
-    # Ensure there is at least one object to concat.
-    if not objs:
-        raise ValueError("No objects provided for concatenation.")
-
-    ref_uxgrid = getattr(objs[0], "uxgrid", None)
-    if ref_uxgrid is None:
-        raise AttributeError("The first object does not have a 'uxgrid' attribute.")
-
-    ref_id = id(ref_uxgrid)
-
-    for i, obj in enumerate(objs):
-        uxgrid = getattr(obj, "uxgrid", None)
-        if uxgrid is None:
-            raise AttributeError(
-                f"Object at index {i} does not have a 'uxgrid' attribute."
+    result_uxgrid = ref_obj.uxgrid
+    for i, obj in enumerate(objs[1:], start=1):
+        if result_uxgrid != obj.uxgrid:
+            raise GridsMismatchError(
+                "concat(objs, ...) expects equivalent grids for all objs, "
+                f"but got objs[{i}].uxgrid != objs[0].uxgrid."
             )
-        if id(uxgrid) != ref_id:
-            raise ValueError(f"Object at index {i} has a different 'uxgrid' attribute.")
 
-    res = xr.concat(objs, *args, **kwargs)
-    return UxDataset(res, uxgrid=uxgrid)
+    xarray_objs = [obj.to_xarray() for obj in objs]
+
+    return result_type(xr.concat(xarray_objs, dim=dim, **kwargs), uxgrid=result_uxgrid)

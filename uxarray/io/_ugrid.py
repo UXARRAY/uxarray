@@ -1,9 +1,41 @@
 import numpy as np
 import xarray as xr
 
-import uxarray.conventions.ugrid as ugrid
 from uxarray.constants import INT_DTYPE, INT_FILL_VALUE
+from uxarray.conventions import ugrid
+from uxarray.errors import GridInvalidError
 from uxarray.grid.connectivity import _replace_fill_values
+from uxarray.grid.coordinates import (
+    _ANGULAR_UNITS,
+    _LAT_UNITS,
+    _LON_UNITS,
+    _RADIAN_UNITS,
+)
+
+
+def _units(attrs):
+    units = attrs.get("units", "")
+    return units.strip().lower() if isinstance(units, str) else ""
+
+
+def _cf_role(attrs):
+    """'lon', 'lat' or None. CF 1.11 4.1/4.2 identify latitude and longitude by
+    their units; standard_name is an optional extra."""
+    if attrs.get("standard_name") == "longitude" or _units(attrs) in _LON_UNITS:
+        return "lon"
+    if attrs.get("standard_name") == "latitude" or _units(attrs) in _LAT_UNITS:
+        return "lat"
+    return None
+
+
+def _is_geographic(ds, names):
+    """Whether coordinates carry no projection metadata (projected standard
+    names or length units), so they can be read as longitude and latitude."""
+    return all(
+        not str(ds[name].attrs.get("standard_name", "")).startswith("projection_")
+        and _units(ds[name].attrs) in _ANGULAR_UNITS | {""}
+        for name in names
+    )
 
 
 def _read_ugrid(ds):
@@ -11,28 +43,55 @@ def _read_ugrid(ds):
     conventions."""
 
     # Extract grid topology attributes
-    grid_topology_name = list(ds.filter_by_attrs(cf_role="mesh_topology").keys())[0]
+    grid_topology_name = next(iter(ds.filter_by_attrs(cf_role="mesh_topology").keys()))
     ds = ds.rename({grid_topology_name: "grid_topology"})
 
-    # get the names of node_lon and node_lat
-    node_lon_name, node_lat_name = ds["grid_topology"].node_coordinates.split()
-    coord_dict = {
-        node_lon_name: ugrid.NODE_COORDINATES[0],
-        node_lat_name: ugrid.NODE_COORDINATES[1],
+    coord_dict = {}
+    projected_dict = {}
+    reserved = {
+        *ugrid.CARTESIAN_NODE_COORDINATES,
+        *ugrid.CARTESIAN_EDGE_COORDINATES,
+        *ugrid.CARTESIAN_FACE_COORDINATES,
     }
-    if "edge_lon" in ds and "edge_lat" in ds:
-        if "edge_coordinates" in ds["grid_topology"].attrs:
-            # get the names of edge_lon and edge_lat, if they exist
-            edge_lon_name, edge_lat_name = ds["grid_topology"].edge_coordinates.split()
-            coord_dict[edge_lon_name] = ugrid.EDGE_COORDINATES[0]
-            coord_dict[edge_lat_name] = ugrid.EDGE_COORDINATES[1]
-    if "face_lon" in ds and "face_lat" in ds:
-        if "face_coordinates" in ds["grid_topology"].attrs:
-            # get the names of face_lon and face_lat, if they exist
-            face_lon_name, face_lat_name = ds["grid_topology"].face_coordinates.split()
-            coord_dict[face_lon_name] = ugrid.FACE_COORDINATES[0]
-            coord_dict[face_lat_name] = ugrid.FACE_COORDINATES[1]
+    for location in ("node", "edge", "face"):
+        attribute = f"{location}_coordinates"
+        if attribute not in ds["grid_topology"].attrs:
+            continue
+        names = ds["grid_topology"].attrs[attribute].split()
+        roles = {name: _cf_role(ds[name].attrs) for name in names}
+        lons = [name for name in names if roles[name] == "lon"]
+        lats = [name for name in names if roles[name] == "lat"]
+        if len(lons) == 1 and len(lats) == 1:
+            lon_name, lat_name = lons[0], lats[0]
+        elif len(names) == 2 and (location == "node" or _is_geographic(ds, names)):
+            # Positional, unless the one coordinate that is identified says
+            # otherwise. Projected nodes stay on this path so Grid can warn.
+            if lats == [names[0]] or lons == [names[1]]:
+                lat_name, lon_name = names
+            else:
+                lon_name, lat_name = names
+        elif location == "node":
+            raise GridInvalidError(
+                "UGRID node_coordinates must identify one longitude and one latitude "
+                "(standard_name 'longitude'/'latitude' or units such as "
+                "'degrees_east'/'degrees_north'), or name exactly two coordinates."
+            )
+        else:
+            lon_name = lat_name = None
+        for name in names:
+            if name not in (lon_name, lat_name) and name in reserved:
+                projected_dict[name] = f"{name}_projected"
+        if lon_name is None:
+            continue
+        for name, units in ((lon_name, "degrees_east"), (lat_name, "degrees_north")):
+            if _units(ds[name].attrs) in _RADIAN_UNITS:
+                ds[name] = np.rad2deg(ds[name]).assign_attrs(
+                    {**ds[name].attrs, "units": units}
+                )
+        coord_dict[lon_name] = f"{location}_lon"
+        coord_dict[lat_name] = f"{location}_lat"
 
+    coord_dict.update(projected_dict)
     ds = ds.rename(coord_dict)
 
     conn_dict = {}
@@ -41,7 +100,7 @@ def _read_ugrid(ds):
             orig_conn_name = ds.grid_topology.attrs[conn_name]
             conn_dict[orig_conn_name] = conn_name
         elif len(ds.filter_by_attrs(cf_role=conn_name).keys()):
-            orig_conn_name = list(ds.filter_by_attrs(cf_role=conn_name).keys())[0]
+            orig_conn_name = next(iter(ds.filter_by_attrs(cf_role=conn_name).keys()))
             conn_dict[orig_conn_name] = conn_name
 
     ds = ds.rename(conn_dict)
@@ -74,13 +133,70 @@ def _read_ugrid(ds):
         da = ds[conn_name]
         dims = da.dims
 
-        for grid_dim in dim_dict.keys():
+        for grid_dim in dim_dict:
             if dims[1] == grid_dim:
                 ds[conn_name] = da.T
 
-    dim_dict[ds["face_node_connectivity"].dims[1]] = ugrid.N_MAX_FACE_NODES_DIM
+    # The core dims cover only each connectivity's grid element axis; the trailing
+    # axis still carries whatever the file called it. One source dimension can
+    # serve several connectivities that want different names (FESOM shares one
+    # size-3 dim across all three face connectivities), and dim_dict holds only
+    # one name per dimension, so the first claim renames it dataset-wide and the
+    # rest are renamed per variable below. face_node_connectivity claims first so
+    # that variables which are not connectivity keep n_max_face_nodes.
+    core_dims = set(dim_dict)  # snapshot before the loop starts adding to it
+
+    # every connectivity, face_node first
+    claim_order = ["face_node_connectivity"] + [
+        name for name in ugrid.CONNECTIVITY_NAMES if name != "face_node_connectivity"
+    ]
+
+    # the connectivities this file actually has
+    present_conn_names = set(conn_dict.values())
+
+    # conn name -> {current dim name: wanted dim name}, applied after swap_dims
+    per_var_dim_dict = {}
+    for conn_name in claim_order:
+        if conn_name not in present_conn_names:
+            continue
+
+        # the file's name for this connectivity's trailing axis, e.g. 'n2'
+        source_dim = ds[conn_name].dims[1]
+
+        # a core dim in the trailing slot means both dims are node, edge or face
+        # dims, which no UGRID connectivity has
+        if source_dim in core_dims:
+            # file's variable name: e.g. 'edge_nodes'
+            orig_name = next(k for k, v in conn_dict.items() if v == conn_name)
+            # both of its dimensions: e.g. 'edg_n' and 'nod2'
+            found = " and ".join(repr(d) for d in ds[conn_name].dims)
+            # expected dimensions: e.g. ('n_edge', 'two')
+            expected = tuple(ugrid.CONNECTIVITY[conn_name]["dims"])
+            raise GridInvalidError(
+                f"'{orig_name}' is used as {conn_name}, but its dimensions {found} "
+                f"are both node, edge or face dimensions. Expected dimensions like "
+                f"{expected}."
+            )
+
+        # the name the conventions give that axis, e.g. 'two'
+        ugrid_dim = ugrid.CONNECTIVITY[conn_name]["dims"][1]
+
+        if source_dim not in dim_dict:
+            dim_dict[source_dim] = ugrid_dim  # unclaimed, so rename dataset-wide
+        elif dim_dict[source_dim] != ugrid_dim:
+            # claimed by an earlier connectivity under a different name, so this
+            # one is renamed on its own. swap_dims runs first, hence the key is
+            # the name that claim already gave the dimension.
+            per_var_dim_dict[conn_name] = {dim_dict[source_dim]: ugrid_dim}
 
     ds = ds.swap_dims(dim_dict)
+
+    # the claims dim_dict had no room for: same dimension, a different name.
+    # swap_dims just renamed FESOM's n3 to n_max_face_nodes everywhere; this then
+    # gives face_edge_connectivity its own n_max_face_edges, and likewise
+    # face_face_connectivity its own n_max_face_faces.
+    for conn_name, rename_dict in per_var_dim_dict.items():
+        ds[conn_name] = ds[conn_name].rename(rename_dict)
 
     return ds, dim_dict
 
@@ -92,7 +208,8 @@ def _encode_ugrid(ds):
     if "grid_topology" in ds:
         ds = ds.drop_vars(["grid_topology"])
 
-    grid_topology = ugrid.BASE_GRID_TOPOLOGY_ATTRS
+    # copy so the additions below never leak into the module-level constant
+    grid_topology = dict(ugrid.BASE_GRID_TOPOLOGY_ATTRS)
 
     if "n_edge" in ds.dims:
         grid_topology["edge_dimension"] = "n_edge"
@@ -201,15 +318,12 @@ def _is_ugrid(ds):
     face_conn_dv = ds.filter_by_attrs(face_node_connectivity=lambda v: v is not None)
     topo_dim_dv = ds.filter_by_attrs(topology_dimension=lambda v: v is not None)
     mesh_topo_dv = ds.filter_by_attrs(cf_role="mesh_topology")
-    if (
+    return (
         len(mesh_topo_dv) != 0
         and len(topo_dim_dv) != 0
         and len(face_conn_dv) != 0
         and len(node_coords_dv) != 0
-    ):
-        return True
-    else:
-        return False
+    )
 
 
 def _validate_minimum_ugrid(grid_ds):

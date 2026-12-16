@@ -33,8 +33,19 @@ class GridsMismatchError(ValueError):
     """attempted to perform an operation involving two incompatible uxarray.Grid objects"""
 
 
+class GridStructureError(DimensionError):
+    """received structured grid/data but expected unstructured grid/data, or vice versa."""
+
+
 # # # ----- Io-type-specific Errors ----- # # #
 
 
 class YacNotAvailableError(RuntimeError):
     """Raised when the YAC backend is requested but unavailable."""
+
+
+# # # ----- Miscellaneous Errors ----- # # #
+
+
+class OptionalDependencyNotFoundError(ModuleNotFoundError):
+    """indicates functionality relies on a not-yet-installed optional dependency."""

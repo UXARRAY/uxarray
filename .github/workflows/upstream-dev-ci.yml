@@ -4,12 +4,13 @@ on:
   schedule:
      - cron: '0 0 * * *' # Daily “At 00:00”
 
+# Read-only by default; failure-issue is the only job that writes, and only to issues.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-
-permissions:
-  contents: read
 
 jobs:
   upstream-dev:
@@ -40,9 +41,9 @@ jobs:
           create-args: >-
             python=${{ matrix.python-version }}
 
-      - name: conda list
+      - name: micromamba list
         run: |
-          conda list
+          micromamba list
 
       - name: Install upstream versions
         run: |
@@ -52,9 +53,9 @@ jobs:
         run: |
           python -m pip install . --no-deps
 
-      - name: conda list
+      - name: micromamba list
         run: |
-          conda list
+          micromamba list
 
       - name: Running Tests
         id: tests

@@ -3,8 +3,9 @@ from __future__ import annotations
 import copy
 import os
 import warnings
+from collections.abc import Sequence
 from html import escape
-from typing import TYPE_CHECKING, Optional, Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 import xarray as xr
@@ -16,13 +17,20 @@ from uxarray.conventions import ugrid
 
 # Import the utility function for opening datasets with fallback
 from uxarray.core.utils import _open_dataset_with_fallback
-from uxarray.cross_sections import GridCrossSectionAccessor
-from uxarray.errors import DataCenteringError, DimensionError, GridInvalidError
+from uxarray.errors import DimensionError, GridInvalidError
 from uxarray.formatting_html import grid_repr
-from uxarray.grid.angles import _compute_face_node_angles_convex
+from uxarray.grid.angles import (
+    _compute_equiangle_skewness,
+    _compute_face_node_angles_convex,
+)
 from uxarray.grid.area import _get_all_face_area_from_coords
-from uxarray.grid.bounds import _populate_face_bounds
+from uxarray.grid.bounds import (
+    _face_bounds_lat_degrees,
+    _face_bounds_lon_degrees,
+    _populate_face_bounds,
+)
 from uxarray.grid.connectivity import (
+    _merge_coincident_grid_ds_nodes,
     _populate_edge_face_connectivity,
     _populate_edge_node_connectivity,
     _populate_face_edge_connectivity,
@@ -30,8 +38,10 @@ from uxarray.grid.connectivity import (
     _populate_n_nodes_per_face,
     _populate_node_edge_connectivity,
     _populate_node_face_connectivity,
+    _spec_guarantees_unique_nodes,
 )
 from uxarray.grid.coordinates import (
+    _is_projected_ds,
     _populate_edge_centroids,
     _populate_face_centerpoints,
     _populate_face_centroids,
@@ -43,6 +53,7 @@ from uxarray.grid.coordinates import (
 )
 from uxarray.grid.dual import construct_dual
 from uxarray.grid.geometry import (
+    _compute_face_radii,
     _construct_boundary_edge_indices,
     _grid_to_matplotlib_linecollection,
     _grid_to_matplotlib_polycollection,
@@ -61,12 +72,13 @@ from uxarray.grid.intersections import (
 from uxarray.grid.neighbors import (
     BallTree,
     KDTree,
+    Neighborhood,
     SpatialHash,
     _populate_edge_face_distances,
     _populate_edge_node_distances,
 )
 from uxarray.grid.point_in_face import _point_in_face_query
-from uxarray.grid.utils import make_setter
+from uxarray.grid.utils import _drop_non_grid_data, make_setter
 from uxarray.grid.validation import (
     _check_area,
     _check_connectivity,
@@ -101,6 +113,7 @@ from uxarray.io._voronoi import _spherical_voronoi_from_points
 from uxarray.io.utils import _parse_grid_type
 from uxarray.plot.accessor import GridPlotAccessor
 from uxarray.subset import GridSubsetAccessor
+from uxarray.utils.imports import _raise_hint_if_optional_deps_missing
 
 if TYPE_CHECKING:
     import cartopy.crs as ccrs
@@ -144,8 +157,8 @@ class Grid:
     --------
 
     >>> import uxarray as ux
-    >>> grid_path = "/path/to/grid.nc"
-    >>> data_path = "/path/to/data.nc"
+    >>> grid_path = ux.tutorial.file_path("outCSne30-vortex", "grid")
+    >>> data_path = ux.tutorial.file_path("outCSne30-vortex", "data")
 
     1. Open a grid file with `uxarray.open_grid()`:
 
@@ -155,7 +168,8 @@ class Grid:
     `uxarray.open_dataset()`, then access the ``Grid``.:
 
     >>> uxds = ux.open_dataset(grid_path, data_path)
-    >>> uxds.uxgrid
+    >>> uxds.uxgrid.n_face
+    5400
     """
 
     def __init__(
@@ -165,25 +179,36 @@ class Grid:
         source_dims_dict: dict | None = None,
         is_subset: bool = False,
         inverse_indices: xr.Dataset | None = None,
+        merge_coincident_nodes: bool = True,
     ):
         # check if inputted dataset is a minimum representable 2D UGRID unstructured grid
-        if source_grid_spec != "HEALPix":
-            if not _validate_minimum_ugrid(grid_ds):
-                raise GridInvalidError(
-                    "Grid unable to be represented in the UGRID conventions. Representing an unstructured grid requires "
-                    "at least the following variables: ['node_lon',"
-                    "'node_lat', and 'face_node_connectivity']"
-                )
-
-        # grid spec not provided, check if grid_ds is a minimum representable UGRID dataset
-        if source_grid_spec is None:
-            warnings.warn(
-                "Attempting to construct a Grid without passing in source_grid_spec. Direct use of Grid constructor"
-                "is only advised if grid_ds is following the internal unstructured grid definition, including"
-                "variable and dimension names. Using ux.open_grid() or ux.from_dataset() is suggested.",
-                Warning,
+        if source_grid_spec != "HEALPix" and not _validate_minimum_ugrid(grid_ds):
+            raise GridInvalidError(
+                "Grid unable to be represented in the UGRID conventions. Representing an unstructured grid requires "
+                "at least the following variables: ['node_lon', 'node_lat', 'face_node_connectivity'],"
+                f"\nbut got grid_ds with data_vars: {list(grid_ds.data_vars)}"
             )
             # TODO: more checks for validate grid (lat/lon coords, etc)
+
+        # canonicalize coincident node indices in connectivity before this dataset
+        # is wrapped in a Grid, so every construction path benefits and no
+        # lazily-computed connectivity is ever built from stale indices.
+        # Users can opt out to retain the original connectivity, including face
+        # rings that would have nonconsecutive repeated corners after merging.
+        # Internally generated formats known to have unique vertices skip the
+        # search. File-backed formats are checked regardless of their usual layout.
+        duplicate_node_map = None
+        # The search reads node_lon/node_lat as degrees, so on projected
+        # coordinates it would report nodes that are not coincident.
+        if _is_projected_ds(grid_ds):
+            duplicate_node_map = {}
+        elif merge_coincident_nodes:
+            if _spec_guarantees_unique_nodes(source_grid_spec):
+                duplicate_node_map = {}
+            else:
+                grid_ds, duplicate_node_map = _merge_coincident_grid_ds_nodes(
+                    grid_ds, return_duplicate_map=True
+                )
 
         # mapping of ugrid dimensions and variables to source dataset's conventions
         self._source_dims_dict = source_dims_dict or {}
@@ -191,8 +216,10 @@ class Grid:
         # source grid specification (i.e. UGRID, MPAS, SCRIP, etc.)
         self.source_grid_spec = source_grid_spec
 
-        # internal xarray dataset for storing grid variables
-        self._ds = grid_ds
+        # internal xarray dataset for storing grid variables.
+        # drop variables that don't belong on the grid (e.g. a `time` carried in from a
+        # file holding both grid and data), so they can't collide during subsetting.
+        self._ds = _drop_non_grid_data(grid_ds)
 
         # source grid specification (i.e. UGRID, MPAS, SCRIP, etc.)
         self.source_grid_spec = source_grid_spec
@@ -202,6 +229,7 @@ class Grid:
         self._antimeridian_face_indices = None
         self._ds.assign_attrs({"source_grid_spec": self.source_grid_spec})
         self._is_subset = is_subset
+        self._merge_coincident_nodes = merge_coincident_nodes
 
         self._inverse_indices = inverse_indices
 
@@ -246,8 +274,15 @@ class Grid:
         # flag to track if coordinates are normalized
         self._normalized = None
 
+        # Cached map of coincident node indices to their canonical node. Reuse
+        # the construction-time search instead of repeating it in dual/tree paths.
+        self._duplicate_node_map = duplicate_node_map
+
         # flag to ensure projected-grid warning fires only once per instance
         self._projected_warning_issued = False
+
+        # backing arrays of longitudes already wrapped into [-180, 180], by name
+        self._wrapped_lon_vars = {}
 
         # set desired longitude range to [-180, 180]
         _set_desired_longitude_range(self)
@@ -258,11 +293,8 @@ class Grid:
     # declare subset accessor
     subset = UncachedAccessor(GridSubsetAccessor)
 
-    # declare cross section accessor
-    cross_section = UncachedAccessor(GridCrossSectionAccessor)
-
     @classmethod
-    def from_dataset(cls, dataset, use_dual: bool | None = False, **kwargs):
+    def from_dataset(cls, dataset, use_dual: bool = False, **kwargs):
         """Constructs a ``Grid`` object from a dataset.
 
         Parameters
@@ -272,6 +304,10 @@ class Grid:
               containing ASCII files represents a FESOM2 grid.
         use_dual : bool, default=False
             When reading in MPAS formatted datasets, indicates whether to use the Dual Mesh
+        merge_coincident_nodes : bool, default=True
+            Passed through ``**kwargs``. Set to False to preserve original node
+            connectivity, including faces that would acquire nonconsecutive repeated
+            corners after merging. Dual construction still rejects referenced duplicates.
         """
 
         if isinstance(dataset, xr.Dataset):
@@ -302,10 +338,14 @@ class Grid:
                     grid_ds, source_dims_dict = _read_fesom2_netcdf(dataset)
                 elif source_grid_spec == "Shapefile":
                     raise ValueError(
-                        "Use ux.Grid.from_geodataframe(<shapefile_name) instead"
+                        f'Unsupported source_grid_spec="Shapefile", in {cls.__name__}.from_dataset(); '
+                        "use ux.Grid.from_file() instead."
                     )
+                    # TODO: why not just call ux.Grid.from_file() here, in this case?
                 else:
-                    raise GridInvalidError("Unsupported Grid Format")
+                    raise GridInvalidError(
+                        f"Unsupported source_grid_spec={source_grid_spec!r}, in {cls.__name__}.from_dataset()"
+                    )
             else:
                 # custom source grid spec is provided
                 source_grid_spec = kwargs.get("source_grid_spec", None)
@@ -313,13 +353,32 @@ class Grid:
                 source_dims_dict = kwargs.get("source_dims_dict") or {}
         else:
             try:
-                if os.path.isdir(dataset):
+                is_dir = os.path.isdir(dataset)
+            except TypeError as err:
+                raise TypeError(
+                    f"Expected xarray.Dataset or path-like object, but got {type(dataset)}, "
+                    f"in {cls.__name__}.from_dataset()"
+                ) from err
+            if is_dir:
+                try:
                     # FESOM2 ASCII directory.
                     grid_ds, source_dims_dict = _read_fesom2_asci(dataset)
                     source_grid_spec = "FESOM2"
                     return cls(grid_ds, source_grid_spec, source_dims_dict)
-            except TypeError:
-                raise GridInvalidError("Unsupported Grid Format")
+                except TypeError as err:
+                    raise GridInvalidError(
+                        f"Expected FESOM2 ASCII directory format but could not parse directory "
+                        f"contents into a valid grid, in {cls.__name__}.from_dataset(directory), "
+                        f"for directory={os.path.abspath(dataset)!r}"
+                    ) from err
+            elif os.path.exists(dataset):  # and isn't a directory
+                raise GridInvalidError(
+                    f"Expected a directory in {cls.__name__}.from_dataset(filepath), "
+                    f"but got a single file ({os.path.abspath(dataset)!r}). "
+                    "Consider uxarray.open_grid() or uxarray.Grid.from_file() instead."
+                )
+            else:  # path-like but does not exist
+                raise FileNotFoundError(os.path.abspath(dataset))
 
         return cls(
             grid_ds,
@@ -327,13 +386,14 @@ class Grid:
             source_dims_dict,
             is_subset=kwargs.get("is_subset", False),
             inverse_indices=kwargs.get("inverse_indices"),
+            merge_coincident_nodes=kwargs.get("merge_coincident_nodes", True),
         )
 
     @classmethod
     def from_file(
         cls,
         filename: str,
-        backend: str | None = "geopandas",
+        backend: str = "geopandas",
         **kwargs,
     ):
         """Constructs a ``Grid`` object from a using the read_file method with
@@ -348,8 +408,35 @@ class Grid:
 
         Examples
         --------
+        Write two square polygons to a GeoJSON file and read them back
+
+        >>> import json
+        >>> import os
+        >>> import tempfile
         >>> import uxarray as ux
-        >>> grid = ux.Grid.from_file("path/to/file.shp", backend="geopandas")
+        >>> squares = {
+        ...     "type": "FeatureCollection",
+        ...     "features": [
+        ...         {
+        ...             "type": "Feature",
+        ...             "properties": {},
+        ...             "geometry": {
+        ...                 "type": "Polygon",
+        ...                 "coordinates": [
+        ...                     [[x, 0], [x + 10, 0], [x + 10, 10], [x, 10], [x, 0]]
+        ...                 ],
+        ...             },
+        ...         }
+        ...         for x in (0, 10)
+        ...     ],
+        ... }
+        >>> with tempfile.TemporaryDirectory() as tmp:
+        ...     path = os.path.join(tmp, "squares.geojson")
+        ...     with open(path, "w") as f:
+        ...         json.dump(squares, f)
+        ...     grid = ux.Grid.from_file(path, backend="geopandas")
+        >>> grid.n_face
+        2
 
         Note
         ----
@@ -373,7 +460,10 @@ class Grid:
             return cls.from_dataset(dataset)
 
         else:
-            raise ValueError("Backend not supported")
+            raise ValueError(
+                'Invalid backend. Expected "geopandas" or "xarray", '
+                f"got {backend!r}, in {cls.__name__}.from_file()"
+            )
 
         return cls(grid_ds, source_grid_spec, source_dims_dict)
 
@@ -437,7 +527,8 @@ class Grid:
             ds = _regional_delaunay_from_points(_points, boundary_points)
         else:
             raise ValueError(
-                f"Unsupported method '{method}'. Expected one of ['spherical_voronoi', 'spherical_delaunay', 'regional_delaunay']."
+                "Invalid method. Expected one of ['spherical_voronoi', 'spherical_delaunay', 'regional_delaunay']; "
+                f"got {method!r}, in {cls.__name__}.from_points()"
             )
 
         return cls.from_dataset(dataset=ds, source_grid_spec=method)
@@ -448,8 +539,8 @@ class Grid:
         node_lon: np.ndarray,
         node_lat: np.ndarray,
         face_node_connectivity: np.ndarray,
-        fill_value: int | float | None = None,
-        start_index: int | None = 0,
+        fill_value: float | None = None,
+        start_index: int = 0,
         dims_dict: dict | None = None,
         **kwargs,
     ):
@@ -470,7 +561,7 @@ class Grid:
             Face node connectivity, mapping each face to the nodes that surround them
         fill_value: int | float | None
             Value used for padding connectivity variables when the maximum number of elements in a row is less than the maximum.
-        start_index: int | None, default=0
+        start_index: int, default=0
             Start index (typically 0 or 1)
         dims_dict : dict | None
             Dictionary of dimension names mapped to the ugrid conventions (i.e. {"nVertices": "n_node})
@@ -478,11 +569,14 @@ class Grid:
 
         Examples
         --------
+        >>> import numpy as np
         >>> import uxarray as ux
-        >>> node_lon, node_lat, face_node_connectivity, fill_value = ...
-        >>> uxgrid = ux.Grid.from_ugrid(
-        ...     node_lon, node_lat, face_node_connectivity, fill_value
-        ... )
+        >>> node_lon = np.array([0.0, 1.0, 1.0, 0.0])
+        >>> node_lat = np.array([0.0, 0.0, 1.0, 1.0])
+        >>> face_node_connectivity = np.array([[0, 1, 2], [0, 2, 3]])
+        >>> uxgrid = ux.Grid.from_topology(node_lon, node_lat, face_node_connectivity)
+        >>> uxgrid.n_face
+        2
         """
 
         if dims_dict is None:
@@ -501,7 +595,11 @@ class Grid:
 
     @classmethod
     def from_structured(
-        cls, ds: xr.Dataset = None, lon=None, lat=None, tol: float | None = 1e-10
+        cls,
+        ds: xr.Dataset = None,
+        lon=None,
+        lat=None,
+        tol: float | None = None,
     ):
         """
         Converts a structured ``xarray.Dataset`` or longitude and latitude coordinates into an unstructured ``uxarray.Grid``.
@@ -525,8 +623,9 @@ class Grid:
             Should be a one-dimensional or two-dimensional array following CF conventions.
 
         tol : float, optional
-            Tolerance for considering nodes as identical when constructing the grid from longitude and latitude.
-            Default is `1e-10`.
+            Tolerance in degrees for considering nodes as identical when constructing the grid from
+            longitude and latitude. Defaults to ``None``, which matches nodes within
+            ``uxarray.constants.ERROR_TOLERANCE`` on the unit sphere.
 
         Returns
         -------
@@ -550,27 +649,36 @@ class Grid:
                 source_grid_spec="Structured",
             )
         else:
+            _lon_None_str = "lon=None" if lon is None else "lon != None"
+            _lat_None_str = "lat=None" if lat is None else "lat != None"
             raise ValueError(
-                "No input dataset or latitude and longitude values specified."
+                "Must provide `ds` or `lon` and `lat` during Grid.from_structured(); "
+                f"got ds=None, {_lon_None_str}, {_lat_None_str}."
             )
 
     @classmethod
     def from_face_vertices(
         cls,
         face_vertices: list | tuple | np.ndarray,
-        latlon: bool | None = True,
+        latlon: bool = True,
     ):
         """Constructs a ``Grid`` object from user-defined face vertices.
 
         Parameters
         ----------
         face_vertices : list, tuple, np.ndarray
-            array-like input containing the face vertices to construct the grid from
+            array-like input containing the face vertices to construct the grid from.
+            After being converted to np.ndarray, must have shape (n_face, n_max_face_nodes, 2 or 3)
+            or (n_max_face_nodes, 2 or 3) to imply n_face=1. (2 if latlon; 3 to indicate x, y, z)
         latlon : bool, default=True
             Indicates whether the inputted vertices are in lat/lon, with units in degrees
+            if False, the inputs are assumed to be in Cartesian coordinates (x, y, z)
         """
         if not isinstance(face_vertices, (list, tuple, np.ndarray)):
-            raise TypeError("Input must be either a list, tuple, or np.ndarray")
+            raise TypeError(
+                f"Grid.from_face_vertices expected list, tuple, or np.ndarray; "
+                f"got object of type: {type(face_vertices)}"
+            )
 
         face_vertices = np.asarray(face_vertices)
 
@@ -582,9 +690,10 @@ class Grid:
 
         else:
             raise DimensionError(
-                f"Invalid Input Dimension: {face_vertices.ndim}. Expected dimension should be "
-                f"3: [n_face, n_node, two/three] or 2 when only "
-                f"one face is passed in."
+                "Grid.from_face_vertices expected face_vertices with "
+                "ndim=3 (shape=(n_face, n_max_face_nodes, 2 or 3)) "
+                "or ndim=2 (shape=(n_max_face_nodes, 2 or 3)); "
+                f"got ndim={face_vertices.ndim} (shape={face_vertices.shape})."
             )
 
         return cls(grid_ds, source_grid_spec="Face Vertices")
@@ -624,6 +733,7 @@ class Grid:
         # If the mesh file is loaded correctly, we have the underlying file format as UGRID
         # Test if the file is a valid ugrid file format or not
         print("Validating the mesh...")
+        # TODO: provide verbose=False option to suppress printouts?
 
         # call the check_connectivity and check_duplicate_nodes functions from validation.py
         checkDN = _check_duplicate_nodes(self) if check_duplicates else True
@@ -634,31 +744,49 @@ class Grid:
             print("Mesh validation successful.")
             return True
         else:
-            raise GridInvalidError("Mesh validation failed.")
+            _failed = []
+            if not checkDN:
+                _failed.append("_check_duplicate_nodes()")
+            if not check_C:
+                _failed.append("_check_connectivity()")
+            if not check_A:
+                _failed.append("_check_area()")
+            raise GridInvalidError(
+                f"Grid validation checks failed: {', '.join(_failed)}"
+            )
 
     def construct_face_centers(self, method="cartesian average"):
-        """Constructs face centers, this method provides users direct control
-        of the method for constructing the face centers, the default method is
-        "cartesian average", but a more accurate method is "welzl" that is
-        based on the recursive Welzl algorithm. It must be noted that this
-        method can override the parsed/recompute the original parsed face
-        centers.
+        """Constructs face center arrays, saving results directly to the grid.
+
+        This method writes face_lon, face_lat, face_x, face_y, and face_z
+        directly to this grid object, overwriting existing values if present.
+
+        It is usually only necessary if using a non-default method like "welzl";
+        any missing arrays are otherwise automatically constructed
+        upon first access, using the default method ("cartesian average").
+
+        .. warning::
+            Known issues: (1) "welzl" method currently gives the wrong face_x/y/z
+            (but lon and lat are correct), and (2) if face_x/y/z exist,
+            the default ("cartesian average") method reuses them instead of recomputing,
+            and infers face_lon/lat from the re-used values.
+            See: https://github.com/UXARRAY/uxarray/issues/1954.
 
         Parameters
         ----------
         method : str, default="cartesian average"
-            Supported methods are "cartesian average" and "welzl"
+            Method to use for constructing the face centers. Options are:
 
-        Returns
-        -------
-        None
-            This method constructs the face_lon and face_lat attributes for the grid object.
+            - "cartesian average" (default): average Cartesian coordinates of the face's nodes,
+              projecting the result back onto the unit sphere.
+            - "welzl": center of the smallest circle containing all of the face's nodes,
+              via Welzl's algorithm for more accurate face centers.
 
-        Usage
-        -----
+        Examples
+        --------
         >>> import uxarray as ux
-        >>> uxgrid = ux.open_grid("GRID_FILE_NAME")
-        >>> face_lat = uxgrid.construct_face_center(method="welzl")
+        >>> uxgrid = ux.tutorial.open_grid("outCSne30")
+        >>> uxgrid.construct_face_centers(method="welzl")
         """
         if method == "cartesian average":
             _populate_face_centroids(self, repopulate=True)
@@ -666,7 +794,8 @@ class Grid:
             _populate_face_centerpoints(self, repopulate=True)
         else:
             raise ValueError(
-                f"Unknown method for face center calculation. Expected one of ['cartesian average', 'welzl'] but received {method}"
+                "Invalid method. Expected one of ['cartesian average', 'welzl']; "
+                f"got {method!r}, in {type(self).__name__}.construct_face_centers()"
             )
 
     def __repr__(self):
@@ -685,15 +814,15 @@ class Grid:
 
         coord_heading = "Grid Coordinates (Spherical):\n"
         coords_str = ""
-        for coord_name in list(
-            [coord for coord in ugrid.SPHERICAL_COORDS if coord in self._ds]
-        ):
+        for coord_name in [
+            coord for coord in ugrid.SPHERICAL_COORDS if coord in self._ds
+        ]:
             coords_str += f"  * {coord_name}: {getattr(self, coord_name).shape}\n"
 
         coords_str += "Grid Coordinates (Cartesian):\n"
-        for coord_name in list(
-            [coord for coord in ugrid.CARTESIAN_COORDS if coord in self._ds]
-        ):
+        for coord_name in [
+            coord for coord in ugrid.CARTESIAN_COORDS if coord in self._ds
+        ]:
             coords_str += f"  * {coord_name}: {getattr(self, coord_name).shape}\n"
 
         connectivity_heading = "Grid Connectivity Variables:\n"
@@ -704,9 +833,9 @@ class Grid:
 
         descriptors_heading = "Grid Descriptor Variables:\n"
         descriptors_str = ""
-        for descriptor_name in list(
-            [desc for desc in descriptors.DESCRIPTOR_NAMES if desc in self._ds]
-        ):
+        for descriptor_name in [
+            desc for desc in descriptors.DESCRIPTOR_NAMES if desc in self._ds
+        ]:
             descriptors_str += (
                 f"  * {descriptor_name}: {getattr(self, descriptor_name).shape}\n"
             )
@@ -735,7 +864,10 @@ class Grid:
 
         Examples
         --------
-        >>> uxgrid["face_node_connectivity"]
+        >>> import uxarray as ux
+        >>> uxgrid = ux.tutorial.open_grid("quad-hexagon")
+        >>> uxgrid["face_node_connectivity"].shape
+        (4, 6)
         """
         return getattr(self, item)
 
@@ -753,21 +885,14 @@ class Grid:
         If two grids are equal : bool
         """
 
-        if not isinstance(other, Grid):
-            return False
-
-        if self.source_grid_spec != other.source_grid_spec:
-            return False
-
-        if not (
-            self.node_lon.equals(other.node_lon) or self.node_lat.equals(other.node_lat)
-        ):
-            return False
-
-        if not self.face_node_connectivity.equals(other.face_node_connectivity):
-            return False
-
-        return True
+        same_id = self is other
+        return same_id or (
+            isinstance(other, Grid)
+            and self.source_grid_spec == other.source_grid_spec
+            and self.node_lon.equals(other.node_lon)
+            and self.node_lat.equals(other.node_lat)
+            and self.face_node_connectivity.equals(other.face_node_connectivity)
+        )
 
     def __ne__(self, other) -> bool:
         """Two grids are not equal if they have differing grid topology
@@ -787,9 +912,7 @@ class Grid:
     @property
     def dims(self) -> set:
         """Names of all unstructured grid dimensions."""
-        from uxarray.conventions.ugrid import DIM_NAMES
-
-        return set([dim for dim in DIM_NAMES if dim in self._ds.dims])
+        return {dim for dim in ugrid.DIM_NAMES if dim in self._ds.dims}
 
     @property
     def sizes(self) -> dict:
@@ -804,32 +927,23 @@ class Grid:
             SPHERICAL_COORD_NAMES,
         )
 
-        return set(
-            [coord for coord in SPHERICAL_COORD_NAMES if coord in self._ds]
-        ).union(set([coord for coord in CARTESIAN_COORD_NAMES if coord in self._ds]))
+        return {coord for coord in SPHERICAL_COORD_NAMES if coord in self._ds}.union(
+            {coord for coord in CARTESIAN_COORD_NAMES if coord in self._ds}
+        )
 
     @property
     def connectivity(self) -> set:
         """Names of all connectivity variables."""
         from uxarray.conventions.ugrid import CONNECTIVITY_NAMES
 
-        return set([conn for conn in CONNECTIVITY_NAMES if conn in self._ds])
+        return {conn for conn in CONNECTIVITY_NAMES if conn in self._ds}
 
     @property
     def descriptors(self) -> set:
         """Names of all descriptor variables."""
         from uxarray.conventions.descriptors import DESCRIPTOR_NAMES
 
-        return set([desc for desc in DESCRIPTOR_NAMES if desc in self._ds])
-
-    @property
-    def parsed_attrs(self) -> dict:
-        """Dictionary of parsed attributes from the source grid."""
-        warnings.warn(
-            "Grid.parsed_attrs will be deprecated in a future release. Please use Grid.attrs instead.",
-            DeprecationWarning,
-        )
-        return self._ds.attrs
+        return {desc for desc in DESCRIPTOR_NAMES if desc in self._ds}
 
     @property
     def attrs(self) -> dict:
@@ -926,6 +1040,17 @@ class Grid:
             The maximum number of edges that can surround an edge.
         """
         return self.edge_edge_connectivity.shape[1]
+
+    @property
+    def n_max_node_nodes(self) -> int:
+        """Maximum number of nodes surrounding a single node.
+
+        Returns
+        -------
+        n_max_node_nodes : int
+            The maximum number of nodes that can surround a node.
+        """
+        return self.node_node_connectivity.shape[1]
 
     @property
     def n_max_node_faces(self) -> int:
@@ -1088,7 +1213,7 @@ class Grid:
         """
         if "edge_lat" not in self._ds:
             _populate_edge_centroids(self)
-        _set_desired_longitude_range(self)
+            _set_desired_longitude_range(self)
         return self._ds["edge_lat"]
 
     edge_lat = edge_lat.setter(make_setter("edge_lat"))
@@ -1271,7 +1396,13 @@ class Grid:
         Connectivity variable representing the indices of nodes (mesh vertices) that define each edge.
 
         Each row (i.e., each edge) contains exactly two node indices that define the start and end points of the edge.
-        The nodes are stored in an arbitrary order.
+        Constructed edges are stored as ascending node pairs and numbered in lexicographic order of that pair; edges
+        read from a file keep the order and orientation they were stored in.
+
+        The result is cached after the first access; subsequent calls return the stored value without recomputing it.
+        Computing edge_node_connectivity always derives face_edge_connectivity as part of the same pass, both
+        numbered in the constructed edge order. A grid that already carries a face_edge_connectivity but no
+        edge_node_connectivity therefore raises instead of renumbering the edges the stored variable refers to.
 
         Returns
         -------
@@ -1317,6 +1448,11 @@ class Grid:
         :py:attr:`~uxarray.Grid.n_max_face_edges`. In grids with a mix of geometries (e.g., triangles and hexagons),
         rows containing fewer than :py:attr:`~uxarray.Grid.n_max_face_edges` indices are padded with the fill value defined in
         :py:attr:`~uxarray.constants.INT_FILL_VALUE`.
+
+        The result is cached after the first access; subsequent calls return the stored value without recomputing it.
+        If edge_node_connectivity has not yet been computed, it is derived together with face_edge_connectivity in
+        the same pass. If edge_node_connectivity is already present, face_edge_connectivity is instead derived
+        independently from the existing connectivity data.
 
         Returns
         -------
@@ -1574,16 +1710,8 @@ class Grid:
         """
 
         if "face_bounds_lon" not in self._ds:
-            bounds = self.bounds.values
-
-            bounds_deg = np.rad2deg(bounds[:, 1, :])
-            bounds_normalized = (bounds_deg + 180.0) % 360.0 - 180.0
-            bounds_lon = bounds_normalized
-            mask_zero = (bounds_lon[:, 0] == 0) & (bounds_lon[:, 1] == 0)
-            # for faces that span all longitudes (i.e. pole faces)
-            bounds_lon[mask_zero] = [-180.0, 180.0]
             self._ds["face_bounds_lon"] = xr.DataArray(
-                data=bounds_lon,
+                data=_face_bounds_lon_degrees(self.bounds.values),
                 dims=["n_face", "min_max"],
             )
 
@@ -1602,10 +1730,8 @@ class Grid:
         """
 
         if "face_bounds_lat" not in self._ds:
-            bounds = self.bounds.values
-            bounds_lat = np.sort(np.rad2deg(bounds[:, 0, :]), axis=-1)
             self._ds["face_bounds_lat"] = xr.DataArray(
-                data=bounds_lat,
+                data=_face_bounds_lat_degrees(self.bounds.values),
                 dims=["n_face", "min_max"],
             )
         return self._ds["face_bounds_lat"]
@@ -1636,7 +1762,9 @@ class Grid:
         """Indices of nodes that border regions not covered by any geometry
         (holes) in a partial grid."""
         if "boundary_node_indices" not in self._ds:
-            raise NotImplementedError
+            raise NotImplementedError(
+                "Construction of `boundary_node_indices` not yet supported."
+            )
 
         return self._ds["boundary_node_indices"]
 
@@ -1773,9 +1901,9 @@ class Grid:
 
     def get_ball_tree(
         self,
-        coordinates: str | None = "face centers",
-        coordinate_system: str | None = "spherical",
-        distance_metric: str | None = "haversine",
+        coordinates: str = "face centers",
+        coordinate_system: str = "spherical",
+        distance_metric: str = "haversine",
         reconstruct: bool = False,
     ):
         """Get the BallTree data structure of this Grid that allows for nearest
@@ -1790,7 +1918,7 @@ class Grid:
         coordinates : str, default="face centers"
             Selects which tree to query, with "nodes" selecting the Corner Nodes, "edge centers" selecting the Edge
             Centers of each edge, and "face centers" selecting the Face Centers of each face
-        coordinate_system : str, default="cartesian"
+        coordinate_system : str, default="spherical"
             Selects which coordinate type to use to create the tree, "cartesian" selecting cartesian coordinates, and
             "spherical" selecting spherical coordinates.
         distance_metric : str, default="haversine"
@@ -1807,7 +1935,17 @@ class Grid:
             BallTree instance
         """
 
-        if self._ball_tree is None or reconstruct:
+        # Rebuild whenever any tree-defining parameter differs from the cached
+        # instance. Previously only ``coordinates`` was compared, so switching
+        # ``coordinate_system`` or ``distance_metric`` silently returned a stale
+        # tree built with the original settings.
+        if (
+            self._ball_tree is None
+            or coordinates != self._ball_tree._coordinates
+            or coordinate_system != self._ball_tree.coordinate_system
+            or distance_metric != self._ball_tree.distance_metric
+            or reconstruct
+        ):
             self._ball_tree = BallTree(
                 self,
                 coordinates=coordinates,
@@ -1815,15 +1953,53 @@ class Grid:
                 coordinate_system=coordinate_system,
                 reconstruct=reconstruct,
             )
-        else:
-            if coordinates != self._ball_tree._coordinates:
-                self._ball_tree.coordinates = coordinates
 
         return self._ball_tree
 
-    def _get_scipy_kd_tree(
-        self, coordinates: str | None = "face", reconstruct: bool = False
-    ):
+    def neighborhood(self, r: float = 1.0, on: str = "face centers") -> Neighborhood:
+        """Finds the grid elements within ``r`` degrees of every element of
+        ``on``, returning a reusable :class:`Neighborhood`.
+
+        The radius query behind this dominates the cost of a neighborhood
+        reduction, so building this once and reducing several times over it is
+        substantially cheaper than calling :meth:`UxDataArray.neighborhood`
+        repeatedly, which rebuilds it on every call.
+
+        Unlike :meth:`UxDataArray.neighborhood`, the result is not bound to
+        any data, so its reduction methods take the data to reduce as an
+        argument. That is what lets several variables share one query.
+
+        Parameters
+        ----------
+        r : float, default=1.
+            Radius of the neighborhood, in degrees of great-circle distance.
+        on : str, default="face centers"
+            Grid location to center the neighborhood on: "nodes",
+            "edge centers", or "face centers".
+
+        Returns
+        -------
+        Neighborhood
+
+        Examples
+        --------
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
+        >>> nb = uxds.uxgrid.neighborhood(r=5.0)
+        >>> smooth = nb.mean(uxds["psi"])
+        >>> p90 = nb.percentile(uxds["psi"], q=90)
+        >>> smooth.sizes == p90.sizes == uxds["psi"].sizes
+        True
+
+        See Also
+        --------
+        Neighborhood : The reductions available on the returned object.
+        UxDataArray.neighborhood : Neighborhood bound to a single variable.
+        UxDataset.neighborhood : Neighborhood across every variable in a dataset.
+        """
+        return Neighborhood(self, r=r, on=on)
+
+    def _get_scipy_kd_tree(self, coordinates: str = "face", reconstruct: bool = False):
         """
         Build or retrieve a KDTree for efficient nearest-neighbor searches on grid points.
 
@@ -1875,9 +2051,9 @@ class Grid:
 
     def get_kd_tree(
         self,
-        coordinates: str | None = "face centers",
-        coordinate_system: str | None = "cartesian",
-        distance_metric: str | None = "minkowski",
+        coordinates: str = "face centers",
+        coordinate_system: str = "cartesian",
+        distance_metric: str = "minkowski",
         reconstruct: bool = False,
     ):
         """Get the KDTree data structure of this Grid that allows for nearest
@@ -1907,7 +2083,15 @@ class Grid:
             KDTree instance
         """
 
-        if self._kd_tree is None or reconstruct:
+        # Rebuild whenever any tree-defining parameter differs from the cached
+        # instance (see ``get_ball_tree`` for details).
+        if (
+            self._kd_tree is None
+            or coordinates != self._kd_tree._coordinates
+            or coordinate_system != self._kd_tree.coordinate_system
+            or distance_metric != self._kd_tree.distance_metric
+            or reconstruct
+        ):
             self._kd_tree = KDTree(
                 self,
                 coordinates=coordinates,
@@ -1915,10 +2099,6 @@ class Grid:
                 coordinate_system=coordinate_system,
                 reconstruct=reconstruct,
             )
-
-        else:
-            if coordinates != self._kd_tree._coordinates:
-                self._kd_tree.coordinates = coordinates
 
         return self._kd_tree
 
@@ -1949,7 +2129,7 @@ class Grid:
         Open a grid from a file path:
 
         >>> import uxarray as ux
-        >>> uxgrid = ux.open_grid("grid_filename.nc")
+        >>> uxgrid = ux.tutorial.open_grid("outCSne30")
 
         Obtain SpatialHash instance:
 
@@ -1972,6 +2152,41 @@ class Grid:
             source_grid_spec=self.source_grid_spec,
             source_dims_dict=self._source_dims_dict,
         )
+
+    def compute_skewness(self, method: str = "equiangle", *, as_uxarray: bool = False):
+        """Returns the skewness of each face in the grid, computed using the specified method.
+        Skewness is a measure of how much a face deviates from being regular,
+        e.g. having equal angles at all nodes. Values close to 0 indicate a regular face,
+        while values close to 1 indicate a highly skewed / nearly degenerate face.
+
+        Parameters
+        ----------
+        method: str, defaults to "equiangle"
+            The method to use for computing skewness. Options are:
+
+            - ``"equiangle"``: the equiangular skewness of each face,
+              ``max((Amax - Areg) / (pi - Areg), (Areg - Amin) / Areg)``,
+              where ``Amin`` and ``Amax`` are the smallest and largest angles at the
+              face's nodes, and ``Areg`` is the angle at every node of a regular polygon
+              with the same number of sides and the same area as this face.
+            - Other methods are not implemented yet.
+        as_uxarray: bool, defaults to False
+            Whether to return a ``UxDataArray`` (if True) or an ``xarray.DataArray`` (if False).
+            If True, equivalent to ``UxDataArray(self.compute_skewness(..., as_uxarray=False), uxgrid=self)``.
+
+        Returns
+        -------
+        skewness : xr.DataArray or UxDataArray
+            The skewness of each face in the grid (a ``UxDataArray`` if ``as_uxarray=True``).
+            Has 'n_face' dimension, with same size as in self.
+        """
+        if method == "equiangle":
+            face_node_angles = self.compute_face_node_angles(as_uxarray=as_uxarray)
+            return _compute_equiangle_skewness(face_node_angles, self.n_nodes_per_face)
+        else:
+            raise NotImplementedError(
+                f"Skewness computation method '{method}' is not implemented."
+            )
 
     def compute_face_node_angles(
         self,
@@ -2018,6 +2233,38 @@ class Grid:
             from uxarray.core.dataarray import UxDataArray
 
             result = UxDataArray(result, uxgrid=self)
+        return result
+
+    def compute_face_radii(self):
+        """Compute the radius of each face in this grid,
+        defined as the maximum distance from the face center to any of its nodes.
+
+        Returns
+        -------
+        face_radii : uxarray.UxDataArray
+            The radius of each face in this grid.
+        """
+        from uxarray.conventions.ugrid import FACE_DIM
+        from uxarray.core.dataarray import UxDataArray
+
+        result = _compute_face_radii(
+            self.face_node_connectivity.values,
+            self.node_x.values,
+            self.node_y.values,
+            self.node_z.values,
+            self.face_x.values,
+            self.face_y.values,
+            self.face_z.values,
+        )
+        result = xr.DataArray(
+            data=result,
+            dims=[FACE_DIM],
+            name="face_radii",
+            attrs={
+                "description": "Radius of each face (max distance from face center to any node)."
+            },
+        )
+        result = UxDataArray(result, uxgrid=self)
         return result
 
     def calculate_total_face_area(
@@ -2090,7 +2337,7 @@ class Grid:
         latitude_adjusted_area: bool = False,
         return_jacobian: bool = False,
         as_uxarray: bool = False,
-    ) -> "np.ndarray | UxDataArray | tuple[np.ndarray | UxDataArray, np.ndarray]":
+    ) -> np.ndarray | UxDataArray | tuple[np.ndarray | UxDataArray, np.ndarray]:
         """Compute the area of each face in the grid.
 
         Unlike the cached :attr:`face_areas` property (which always uses the
@@ -2178,9 +2425,9 @@ class Grid:
         Parameters
         ----------
         quadrature_rule : str, optional
-            Quadrature rule to use. Defaults to "triangular".
+            Quadrature rule used to integrate each face, either ``"triangular"`` or ``"gaussian"``.
         order : int, optional
-            Order of quadrature rule. Defaults to 4.
+            Order of quadrature rule; 1, 4, 8, 10, or 12 for ``"triangular"``; 1 to 10 for ``"gaussian"``.
         latitude_adjusted_area : bool, optional
             If True, corrects the area of the faces accounting for lines of constant lattitude. Defaults to False.
 
@@ -2189,8 +2436,16 @@ class Grid:
         1. Area of all the faces in the mesh : np.ndarray
         2. Jacobian of all the faces in the mesh : np.ndarray
         """
-        # if self._face_areas is None: # this allows for using the cached result,
-        # but is not the expected behavior behavior as we are in need to recompute if this function is called with different quadrature_rule or order
+        if quadrature_rule == "triangular" and order not in (1, 4, 8, 10, 12):
+            raise ValueError(
+                "Invalid order when computing face areas with quadrature_rule=='triangular'; "
+                f"Expected one of (1, 4, 8, 10, 12), got order={order!r}"
+            )
+        if quadrature_rule == "gaussian" and order not in range(1, 11):
+            raise ValueError(
+                "Invalid order when computing face areas with quadrature_rule=='gaussian'; "
+                f"Expected an integer between 1 and 10, got order={order!r}"
+            )
 
         self.normalize_cartesian_coordinates()
         x = self.node_x.values
@@ -2221,13 +2476,16 @@ class Grid:
         )
 
         min_jacobian = np.min(self._face_jacobian)
-        max_jacobian = np.max(self._face_jacobian)
 
-        if np.any(self._face_jacobian < 0):
+        if min_jacobian < 0:
+            _where_neg = np.where(self._face_jacobian < 0)[0]
+            _where_neg_str = (
+                f"faces: {_where_neg}"
+                if len(_where_neg) <= 10
+                else f"{len(_where_neg)} faces"
+            )
             raise ValueError(
-                "Negative jacobian found. Min jacobian: {}, Max jacobian: {}".format(
-                    min_jacobian, max_jacobian
-                )
+                f"Negative jacobian found in {_where_neg_str}. Got np.min(jacobian)={min_jacobian}"
             )
 
         return self._face_areas, self._face_jacobian
@@ -2283,11 +2541,13 @@ class Grid:
             If radius is not positive.
         """
         if radius <= 0:
-            raise ValueError(f"Sphere radius must be positive, got {radius}")
+            raise ValueError(
+                f"{type(self).__name__}.sphere_radius must be positive; cannot set it to {radius}"
+            )
 
         self._ds.attrs["sphere_radius"] = radius
 
-    def to_xarray(self, grid_format: str | None = "ugrid"):
+    def to_xarray(self, grid_format: str = "ugrid"):
         """Returns an ``xarray.Dataset`` with the variables stored under the
         ``Grid`` encoded in a specific grid format.
 
@@ -2326,22 +2586,22 @@ class Grid:
 
         else:
             raise ValueError(
-                f"Invalid grid_format encountered. Expected one of ['ugrid', 'exodus', 'scrip', 'esmf'] but received: {grid_format}"
+                "Invalid grid_format. Expected one of ['ugrid', 'exodus', 'scrip', 'esmf'], "
+                f"but got {grid_format!r}, in {type(self).__name__}.to_xarray()"
             )
 
         return out_ds
 
     def to_geodataframe(
         self,
-        periodic_elements: str | None = "exclude",
+        periodic_elements: str = "exclude",
         projection=None,
-        cache: bool | None = True,
-        override: bool | None = False,
-        engine: str | None = "spatialpandas",
-        exclude_antimeridian: bool | None = None,
-        return_non_nan_polygon_indices: bool | None = False,
-        exclude_nan_polygons: bool | None = True,
-        **kwargs,
+        cache: bool = True,
+        override: bool = False,
+        engine: str = "spatialpandas",
+        return_non_nan_polygon_indices: bool = False,
+        exclude_nan_polygons: bool = True,
+        project: bool = True,
     ):
         """Constructs a ``GeoDataFrame`` consisting of polygons representing
         the faces of the current ``Grid``
@@ -2351,7 +2611,6 @@ class Grid:
         Setting ``periodic_elements='exclude'`` will exclude any periodic polygon from the computed GeoDataFrame.
         Setting ``periodic_elements='ignore'`` will compute the GeoDataFrame assuming no corrections are needed, which
         is best used for grids that do not initially include any periodic polygons.
-
 
         Parameters
         ----------
@@ -2370,63 +2629,51 @@ class Grid:
         engine: str, optional
             Selects what library to use for creating a GeoDataFrame. One of ['spatialpandas', 'geopandas']. Defaults
             to spatialpandas
-        exclude_antimeridian: bool, optional
-            Flag used to select whether to exclude polygons that cross the antimeridian (Will be deprecated)
         return_non_nan_polygon_indices: bool, optional
             Flag used to select whether to return the indices of any non-nan polygons
         exclude_nan_polygons: bool, optional
             Flag to select whether to exclude any nan polygons
-
+        project: bool, optional
+            Flag to select whether to project the polygons using the provided projection.
+            If False, the projection is only used to determine the central coordinates.
+            Cannot combine project=True (the default), with periodic_elements='split'
+            and a non-None `projection`.
 
         Returns
         -------
         gdf : spatialpandas.GeoDataFrame or geopandas.GeoDataFrame
             The output ``GeoDataFrame`` with a filled out "geometry" column of polygons.
         """
-
+        _raise_hint_if_optional_deps_missing("spatialpandas")
         from spatialpandas import GeoDataFrame
 
         if engine not in ["spatialpandas", "geopandas"]:
             raise ValueError(
-                f"Invalid engine. Expected one of ['spatialpandas', 'geopandas'] but received {engine}"
+                "Invalid engine. Expected one of ['spatialpandas', 'geopandas'], "
+                f"but got {engine!r}, in {type(self).__name__}.to_geodataframe()"
             )
 
         # if project is false, projection is only used for determining central coordinates
-        project = kwargs.get("project", True)
-
-        if projection and project:
-            if periodic_elements == "split":
-                raise ValueError(
-                    "Setting ``periodic_elements='split'`` is not supported when a "
-                    "projection is provided."
-                )
-
-        if exclude_antimeridian is not None:
-            warnings.warn(
-                DeprecationWarning(
-                    "The parameter ``exclude_antimeridian`` will be deprecated in a future release. Please "
-                    "use ``periodic_elements='exclude'`` or ``periodic_elements='split'`` instead."
-                ),
-                stacklevel=2,
+        if projection and project and periodic_elements == "split":
+            raise ValueError(
+                "Setting ``periodic_elements='split'`` is not supported when a "
+                f"projection is provided; got projection={projection!r} "
+                f"in {type(self).__name__}.to_geodataframe()."
             )
-            if exclude_antimeridian:
-                periodic_elements = "exclude"
-            else:
-                periodic_elements = "split"
 
         if periodic_elements not in ["ignore", "exclude", "split"]:
             raise ValueError(
-                f"Invalid value for 'periodic_elements'. Expected one of ['exclude', 'split', 'ignore'] but received: {periodic_elements}"
+                "Invalid periodic_elements. Expected one of ['exclude', 'split', 'ignore'], "
+                f"but got {periodic_elements!r}, in {type(self).__name__}.to_geodataframe()"
             )
 
-        if self._gdf_cached_parameters["gdf"] is not None:
-            if (
-                self._gdf_cached_parameters["periodic_elements"] != periodic_elements
-                or self._gdf_cached_parameters["projection"] != projection
-                or self._gdf_cached_parameters["engine"] != engine
-            ):
-                # cached GeoDataFrame has a different projection or periodic element handling method
-                override = True
+        if self._gdf_cached_parameters["gdf"] is not None and (
+            self._gdf_cached_parameters["periodic_elements"] != periodic_elements
+            or self._gdf_cached_parameters["projection"] != projection
+            or self._gdf_cached_parameters["engine"] != engine
+        ):
+            # cached GeoDataFrame has a different projection or periodic element handling method
+            override = True
 
         if self._gdf_cached_parameters["gdf"] is not None and not override:
             # use cached PolyCollection
@@ -2462,12 +2709,12 @@ class Grid:
 
     def to_polycollection(
         self,
-        periodic_elements: Optional[str] = "exclude",
-        projection: Optional[ccrs.Projection] = None,
-        return_indices: Optional[bool] = False,
-        cache: Optional[bool] = True,
-        override: Optional[bool] = False,
-        return_non_nan_polygon_indices: Optional[bool] = False,
+        periodic_elements: str = "exclude",
+        projection: ccrs.Projection | None = None,
+        return_indices: bool = False,
+        cache: bool = True,
+        override: bool = False,
+        return_non_nan_polygon_indices: bool = False,
         **kwargs,
     ):
         """Constructs a ``matplotlib.collections.PolyCollection``` consisting
@@ -2494,17 +2741,17 @@ class Grid:
 
         if periodic_elements not in ["ignore", "exclude", "split"]:
             raise ValueError(
-                f"Invalid value for 'periodic_elements'. Expected one of ['include', 'exclude', 'split'] but received: {periodic_elements}"
+                "Invalid periodic_elements. Expected one of ['ignore', 'exclude', 'split'], "
+                f"but got {periodic_elements!r}, in {type(self).__name__}.to_polycollection()"
             )
 
-        if self._poly_collection_cached_parameters["poly_collection"] is not None:
-            if (
-                self._poly_collection_cached_parameters["periodic_elements"]
-                != periodic_elements
-                or self._poly_collection_cached_parameters["projection"] != projection
-            ):
-                # cached PolyCollection has a different projection or periodic element handling method
-                override = True
+        if self._poly_collection_cached_parameters["poly_collection"] is not None and (
+            self._poly_collection_cached_parameters["periodic_elements"]
+            != periodic_elements
+            or self._poly_collection_cached_parameters["projection"] != projection
+        ):
+            # cached PolyCollection has a different projection or periodic element handling method
+            override = True
 
         if (
             self._poly_collection_cached_parameters["poly_collection"] is not None
@@ -2547,10 +2794,10 @@ class Grid:
 
     def to_linecollection(
         self,
-        periodic_elements: Optional[str] = "exclude",
-        projection: Optional[ccrs.Projection] = None,
-        cache: Optional[bool] = True,
-        override: Optional[bool] = False,
+        periodic_elements: str = "exclude",
+        projection: ccrs.Projection | None = None,
+        cache: bool = True,
+        override: bool = False,
         **kwargs,
     ):
         """Constructs a ``matplotlib.collections.LineCollection``` consisting
@@ -2574,7 +2821,8 @@ class Grid:
         """
         if periodic_elements not in ["ignore", "exclude", "split"]:
             raise ValueError(
-                f"Invalid value for 'periodic_elements'. Expected one of ['ignore', 'exclude', 'split'] but received: {periodic_elements}"
+                "Invalid periodic_elements. Expected one of ['ignore', 'exclude', 'split'], "
+                f"but got {periodic_elements!r}, in {type(self).__name__}.to_linecollection()"
             )
 
         if self._line_collection_cached_parameters["line_collection"] is not None:
@@ -2606,30 +2854,51 @@ class Grid:
 
         return copy.deepcopy(line_collection)
 
-    def get_dual(self, check_duplicate_nodes: bool = False):
+    def get_dual(self, check_duplicate_nodes: bool | None = None):
         """Compute the dual for a grid, which constructs a new grid centered
         around the nodes, where the nodes of the primal become the face centers
         of the dual, and the face centers of the primal become the nodes of the
         dual. Returns a new `Grid` object.
 
+        Parameters
+        ----------
+        check_duplicate_nodes : bool, optional
+            Deprecated and ignored. Coincident nodes are merged at grid
+            construction, so the check below always runs and always passes.
+
         Returns
         --------
         dual : Grid
             Dual Mesh Grid constructed
-        """
 
-        if check_duplicate_nodes:
-            if _check_duplicate_nodes_indices(self):
-                # TODO: This is very slow
-                raise GridInvalidError("Duplicate nodes found, cannot construct dual")
+        Raises
+        ------
+        GridInvalidError
+            If any face still references a coincident duplicate node. The dual
+            reads ``node_face_connectivity`` directly, so a dead duplicate index
+            yields a degenerate dual face rather than an error.
+        """
+        if check_duplicate_nodes is not None:
+            warnings.warn(
+                "`check_duplicate_nodes` is deprecated and ignored; coincident "
+                "nodes are merged at grid construction and always checked here.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+
+        if _check_duplicate_nodes_indices(self):
+            raise GridInvalidError("Duplicate nodes found, cannot construct dual")
 
         # Get dual mesh node face connectivity
         dual_node_face_conn = construct_dual(grid=self)
 
-        # Construct dual mesh
-        dual = self.from_topology(
-            self.face_lon.data, self.face_lat.data, dual_node_face_conn
+        # Primal face centers become dual nodes. Repeated primal faces can have
+        # coincident centers even when primal nodes are canonical, so the dual
+        # must also canonicalize its connectivity.
+        dual_ds = _read_topology(
+            self.face_lon.data, self.face_lat.data, dual_node_face_conn, None, 0
         )
+        dual = type(self)(dual_ds, "User Defined Topology")
 
         return dual
 
@@ -2637,10 +2906,10 @@ class Grid:
         """Indexes an unstructured grid along a given dimension (``n_node``,
         ``n_edge``, or ``n_face``) and returns a new grid.
 
-        Currently only supports inclusive selection, meaning that for cases where node or edge indices are provided,
-        any face that contains that element is included in the resulting subset. This means that additional elements
-        beyond those that were initially provided in the indices will be included. Support for more methods, such as
-        exclusive and clipped indexing is in the works.
+        The indexing method is inclusive: for cases where node or edge indices are provided,
+        the result is formed by the subset of all faces which contain any of the indicated nodes or edges
+        (together with all nodes and edges which are present on any of those faces), which means
+        that the result may include additional elements beyond those explicitly requested.
 
         Parameters
         ----------
@@ -2658,19 +2927,24 @@ class Grid:
         from .slice import _slice_edge_indices, _slice_face_indices, _slice_node_indices
 
         if len(dim_kwargs) != 1:
-            raise ValueError("Indexing must be along a single dimension.")
+            raise ValueError(
+                f"{type(self).__name__}.isel() expected indexing along a single dimension, "
+                f"but kwargs imply indexers for: {list(dim_kwargs.keys())}."
+            )
 
         if "n_node" in dim_kwargs:
             if inverse_indices:
-                raise DataCenteringError(
-                    "Inverse indices are not yet supported for node selection, please use face centers"
+                raise NotImplementedError(
+                    "Grid.isel(n_node=..., inverse_indices=True). "
+                    "Consider selecting along n_face instead, or using inverse_indices=False."
                 )
             return _slice_node_indices(self, dim_kwargs["n_node"])
 
         elif "n_edge" in dim_kwargs:
             if inverse_indices:
-                raise DataCenteringError(
-                    "Inverse indices are not yet supported for edge selection, please use face centers"
+                raise NotImplementedError(
+                    "Grid.isel(n_edge=..., inverse_indices=True). "
+                    "Consider selecting along n_face instead, or using inverse_indices=False."
                 )
             return _slice_edge_indices(self, dim_kwargs["n_edge"])
 
@@ -2681,7 +2955,8 @@ class Grid:
 
         else:
             raise ValueError(  # intentionally not DataCenteringError; issue is with kwargs, not data.
-                "Indexing must be along a grid dimension: ('n_node', 'n_edge', 'n_face')"
+                "Indexing must be along a grid dimension, one of ['n_node', 'n_edge', 'n_face'], "
+                f"but provided indexers along: {list(dim_kwargs.keys())}."
             )
 
     def get_edges_at_constant_latitude(self, lat: float, use_face_bounds: bool = False):
@@ -2709,7 +2984,7 @@ class Grid:
         if use_face_bounds:
             raise NotImplementedError(
                 "Computing the intersection using the spherical bounding box"
-                "is not yet supported."
+                "(i.e., use_face_bounds=True) is not yet supported."
             )
         else:
             # Gather per-edge z-coords positionally, mirroring the longitude
@@ -2781,7 +3056,7 @@ class Grid:
         if use_face_bounds:
             raise NotImplementedError(
                 "Computing the intersection using the spherical bounding box"
-                "is not yet supported."
+                "(i.e. use_face_bounds=True) is not yet supported."
             )
         else:
             # Positional gather of edge endpoint coords: a concrete connectivity
@@ -2896,15 +3171,18 @@ class Grid:
         Examples
         --------
 
+        >>> import uxarray as ux
+        >>> uxgrid = ux.tutorial.open_grid("outCSne30")
+
         Query a single spherical point
 
         >>> face_indices, counts = uxgrid.get_faces_containing_point(points=(0.0, 0.0))
 
         Query a single Cartesian point
 
-         >>> face_indices, counts = uxgrid.get_faces_containing_point(
-         ...     points=[0.0, 0.0, 1.0]
-         ... )
+        >>> face_indices, counts = uxgrid.get_faces_containing_point(
+        ...     points=[0.0, 0.0, 1.0]
+        ... )
 
         Query multiple points at once
 

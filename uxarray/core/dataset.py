@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Hashable, Iterable, Mapping
 from html import escape
-from typing import IO, Any, Hashable, Mapping
+from typing import IO, Any
 from warnings import warn
 
 import xarray as xr
@@ -11,20 +12,34 @@ from xarray.core import dtypes
 from xarray.core.options import OPTIONS
 from xarray.core.utils import UncachedAccessor
 
-import uxarray
+from uxarray.constants import GRID_DIMS
+from uxarray.core.arithmetic import UxSupportsArithmetic
 from uxarray.core.dataarray import UxDataArray
-from uxarray.core.utils import _map_dims_to_ugrid, _open_dataset_with_fallback
-from uxarray.errors import DimensionError, GridInvalidError
+from uxarray.core.utils import (
+    _map_dims_to_ugrid,
+    _map_structured_dims_to_ugrid,
+    _open_dataset_with_fallback,
+    _resolve_coordinate_labels_to_indices,
+    _validate_indexers,
+)
+from uxarray.errors import DataCenteringError, DimensionError, GridInvalidError
 from uxarray.formatting_html import dataset_repr
 from uxarray.grid import Grid
-from uxarray.grid.dual import construct_dual
+from uxarray.grid.area import _integration_face_areas
+from uxarray.grid.dual import _dual_face_indices
+from uxarray.grid.neighbors import DatasetNeighborhood
 from uxarray.grid.validation import _check_duplicate_nodes_indices
 from uxarray.io._healpix import get_zoom_from_cells
 from uxarray.plot.accessor import UxDatasetPlotAccessor
 from uxarray.remap.accessor import RemapAccessor
+from uxarray.utils.coords import (
+    _assert_grid_dim_coord_consistent_if_in_both,
+    _assign_grid_dim_indexer_coords_if_appropriate,
+    _crash_if_1d_xarray_indexer_dim_in_uxarray_obj,
+)
 
 
-class UxDataset(xr.Dataset):
+class UxDataset(UxSupportsArithmetic, xr.Dataset):
     """Grid informed ``xarray.Dataset`` with an attached ``Grid`` accessor and
     grid-specific functionality.
 
@@ -67,8 +82,8 @@ class UxDataset(xr.Dataset):
 
     # expected instance attributes, required for subclassing with xarray (as of v0.13.0)
     __slots__ = (
-        "_uxgrid",
         "_source_datasets",
+        "_uxgrid",
     )
 
     def __init__(
@@ -191,6 +206,30 @@ class UxDataset(xr.Dataset):
             )
         self._uxgrid = ugrid_obj
 
+    @property
+    def _grid_dims(self) -> set[str]:
+        """set of all grid dimensions associated with self.
+        This is a (possibly-empty) subset of {"n_face", "n_edge", "n_node"}.
+        """
+        return {d for d in GRID_DIMS if d in self.dims}
+
+    @property
+    def _grid_dim(self) -> str:
+        """name of the single grid dimension associated with self.
+        This is "n_face", "n_edge", or "n_node" if exactly one is present in self.dims,
+        else raises DataCenteringError.
+        """
+        grid_dims = self._grid_dims
+        if len(grid_dims) == 1:
+            return grid_dims.pop()
+        else:
+            if len(grid_dims) == 0:
+                grid_dims = "none"
+            raise DataCenteringError(
+                f"Expected {type(self).__name__} with exactly 1 grid dimension, but got {grid_dims}, "
+                f"in self.dims={self.dims}. Known grid dimensions are: {GRID_DIMS}."
+            )
+
     def _calculate_binary_op(self, *args, **kwargs):
         """Override to make the result a complete instance of
         ``uxarray.UxDataset``."""
@@ -291,7 +330,9 @@ class UxDataset(xr.Dataset):
 
         uxgrid = Grid.from_dataset(ds)
 
-        ds = _map_dims_to_ugrid(ds, uxgrid._source_dims_dict, uxgrid)
+        ds = _map_structured_dims_to_ugrid(
+            ds, uxgrid._source_dims_dict, uxgrid, _fname="UxDataset.from_structured"
+        )
 
         # Drop spatial coordinates
         coords_to_drop = [
@@ -302,7 +343,9 @@ class UxDataset(xr.Dataset):
         return cls(ds, uxgrid=uxgrid)
 
     @classmethod
-    def from_xarray(cls, ds: xr.Dataset, uxgrid: Grid = None, ugrid_dims: dict = None):
+    def from_xarray(
+        cls, ds: xr.Dataset, uxgrid: Grid | None = None, ugrid_dims: dict | None = None
+    ):
         """
         Converts a ``xarray.Dataset`` into a ``uxarray.UxDataset``, paired with either a user-defined or
         parsed ``Grid``
@@ -332,7 +375,7 @@ class UxDataset(xr.Dataset):
             ugrid_dims = uxgrid._source_dims_dict
 
         # map each dimension to its UGRID equivalent
-        ds = _map_dims_to_ugrid(ds, ugrid_dims, uxgrid)
+        ds = _map_dims_to_ugrid(ds, ugrid_dims, uxgrid, _fname="UxDataset.from_xarray")
 
         return cls(ds, uxgrid=uxgrid)
 
@@ -368,8 +411,9 @@ class UxDataset(xr.Dataset):
 
         if face_dim not in ds.dims:
             raise DimensionError(
-                f"The provided face dimension '{face_dim}' is not present in the provided healpix dataset."
-                f"Please set 'face_dim' to the dimension corresponding to the healpix face dimension."
+                f"face_dim={face_dim!r} is not present in the provided dataset, which has dims {ds.dims}. "
+                "Please set face_dim to the dimension corresponding to the HEALPix face mapping "
+                "(typically 'cell', but could be something else)."
             )
 
         # Attach a HEALPix Grid
@@ -381,33 +425,39 @@ class UxDataset(xr.Dataset):
 
         return cls.from_xarray(ds, uxgrid, {face_dim: "n_face"})
 
-    def _slice_dataset_from_grid(self, sliced_grid, grid_dim: str, grid_indexer):
+    def _slice_from_grid(self, sliced_grid):
+        """returns UxDataset based on slicing self according to sliced_grid.
+        sliced_grid should be a ``Grid`` which came directly from self.uxgrid.isel(...)
+        (or from slicing something equal to self.uxgrid), else behavior is undefined.
+        """
         data_vars = {}
         for name, da in self.data_vars.items():
-            if grid_dim in da.dims:
-                if hasattr(da, "_slice_from_grid"):
-                    data_vars[name] = da._slice_from_grid(sliced_grid)
-                else:
-                    data_vars[name] = da.isel({grid_dim: grid_indexer})
+            if hasattr(da, "_slice_from_grid") and any(
+                dim in da.dims for dim in GRID_DIMS
+            ):
+                data_vars[name] = da._slice_from_grid(sliced_grid)
             else:
                 data_vars[name] = da
 
-        coords = {}
-        for cname, cda in self.coords.items():
-            if grid_dim in cda.dims:
-                # Prefer authoritative coords from the sliced grid if available
-                replacement = getattr(sliced_grid, cname, None)
-                coords[cname] = (
-                    replacement
-                    if replacement is not None
-                    else cda.isel({grid_dim: grid_indexer})
-                )
-            else:
-                coords[cname] = cda
+        # Also account for any coords which aren't attached to any data_var:
+        bonus_coords = {}
+        for coord in self.coords:
+            for data_var in data_vars.values():
+                if coord in data_var.coords:
+                    break
+            else:  # didn't break
+                da = self.coords[coord]
+                if hasattr(da, "_slice_from_grid") and any(
+                    dim in da.dims for dim in GRID_DIMS
+                ):
+                    bonus_coords[coord] = da._slice_from_grid(sliced_grid)
+                else:
+                    bonus_coords[coord] = da
 
-        ds = xr.Dataset(data_vars=data_vars, coords=coords, attrs=self.attrs)
-
-        return ds
+        ds_sliced = xr.Dataset(
+            data_vars=data_vars, coords=bonus_coords, attrs=self.attrs
+        )
+        return type(self)(ds_sliced, uxgrid=sliced_grid)
 
     def isel(
         self,
@@ -418,13 +468,21 @@ class UxDataset(xr.Dataset):
         inverse_indices: bool = False,
         **indexers_kwargs,
     ):
-        """Returns a new dataset with each array indexed along the specified
-        dimension(s).
+        """Return a new UxDataset with arrays indexed along the specified dimension(s).
+        Each data array is indexed appropriately,
+        along with the underlying grid when applicable.
 
-        Performs xarray-style integer-location indexing along specified dimensions.
-        If a single grid dimension ('n_node', 'n_edge', or 'n_face') is provided
-        and `ignore_grid=False`, the underlying grid is sliced accordingly,
-        and remaining indexers are applied to the resulting Dataset.
+        Grid dimensions ('n_node', 'n_edge', 'n_face') are treated specially
+        when `ignore_grid=False` (this is the default). Any one of them can be indexed,
+        regardless of data location, and the result will be sliced to form the minimal grid
+        of faces containing all the nodes, edges, or faces specified. For example,
+        using n_edge=7 selects just the two faces touching edge 7. For data on 'n_face',
+        the result would have 'n_face' with just those two faces. For data on 'n_edge',
+        the result would have 'n_edge' with all edges located on either of those two faces.
+
+        Grid dimension indexers cannot have more than 1 dimension (such as a 2D DataArray).
+        Grid dimensions are never renamed (even if indexed by 1D DataArray with different dim name).
+        Grid dimension indexer cannot have a non-grid dimension which exists in the original UxDataset.
 
         Parameters
         ----------
@@ -440,70 +498,236 @@ class UxDataset(xr.Dataset):
             instead of making them scalar.
         missing_dims : {"raise", "warn", "ignore"}, default: "raise"
             What to do if dimensions that should be selected from are not present in the
-            Dataset:
+            UxDataset:
             - "raise": raise an exception
             - "warn": raise a warning, and ignore the missing dimensions
             - "ignore": ignore the missing dimensions
         ignore_grid : bool, default=False
-            If False (default), allow slicing on one grid dimension to automatically
-            update the associated UXarray grid. If True, fall back to pure xarray behavior.
+            If False (default), slice the underlying UXarray grid appropriately too,
+            ensuring the resulting data actually lies on the result's underlying grid.
+            If True, slice the data only; attach self.uxgrid to the result, unchanged.
+            CAUTION: using ignore_grid=True will cause the result's data to be
+            inconsistent with its underlying grid, if any grid dimensions were sliced.
         inverse_indices : bool, default=False
             For grid-based slicing, pass this flag to `Grid.isel` to invert indices
             when selecting (useful for staggering or reversing order).
         **indexers_kwargs : dimension=indexer pairs, optional
+            The keyword arguments form of `indexers`.
 
-        **indexers_kwargs : {dim: indexer, ...}, optional
-            The keyword arguments form of ``indexers``.
-            One of indexers or indexers_kwargs must be provided.
-
-                Returns
+        Returns
         -------
         UxDataset
             A new UxDataset indexed according to `indexers` and updated grid if applicable.
-        """
-        from uxarray.core.utils import _validate_indexers
+            If indexer DataArrays have coordinates that do not conflict with
+            this object, then these coordinates will be attached,
+            except that 1D coordinates of indexers applied along a grid dimension will
+            only be included if it is 'n_face' and the data also has 'n_face' dimension.
 
+        Raises
+        ------
+        DimensionError (subclass of ValueError)
+            If more than one grid dimension is selected and `ignore_grid=False`.
+        ValueError
+            If parameters are invalid for xarray's .isel(), such as if
+            slicing by a nonexistent dimension, or using invalid indexers.
+        """
         indexers, grid_dims = _validate_indexers(
             indexers, indexers_kwargs, "isel", ignore_grid
         )
 
-        if not ignore_grid:
-            if len(grid_dims) == 1:
-                grid_dim = grid_dims.pop()
-                grid_indexer = indexers.pop(grid_dim)
+        if ignore_grid or len(grid_dims) == 0:
+            # no grid dims, or ignore_grid=True --> just call xarray's isel
+            return type(self)(
+                super().isel(
+                    indexers=indexers or None,
+                    drop=drop,
+                    missing_dims=missing_dims,
+                ),
+                uxgrid=self.uxgrid,
+            )
+        elif len(grid_dims) == 1:
+            # pop off the one grid‐dim indexer
+            grid_dim = grid_dims.pop()
+            indexers = indexers.copy()  # don't modify the original dict
+            grid_indexer = indexers.pop(grid_dim)
 
-                # slice the grid
-                sliced_grid = self.uxgrid.isel(
-                    **{grid_dim: grid_indexer}, inverse_indices=inverse_indices
+            _crash_if_1d_xarray_indexer_dim_in_uxarray_obj(self, grid_dim, grid_indexer)
+
+            if "n_edge" in self.dims:
+                # ensure uxgrid.face_edge_connectivity exists, otherwise uxgrid.isel()
+                # silently fails to populate _subgrid_edge_indices, causing confusing
+                # errors later (see issue #1758)
+                _ = self.uxgrid.face_edge_connectivity
+
+            sliced_grid = self.uxgrid.isel(
+                **{grid_dim: grid_indexer}, inverse_indices=inverse_indices
+            )
+
+            result = self._slice_from_grid(sliced_grid)
+
+            result = _assign_grid_dim_indexer_coords_if_appropriate(
+                result, grid_dim, grid_indexer
+            )
+
+            # if there are any remaining indexers, apply them
+            if indexers:
+                result = super(UxDataset, result).isel(
+                    indexers=indexers, drop=drop, missing_dims=missing_dims
                 )
+                # re‐wrap so the grid sticks around
+                result = type(self)(result, uxgrid=sliced_grid)
 
-                ds = self._slice_dataset_from_grid(
-                    sliced_grid=sliced_grid,
-                    grid_dim=grid_dim,
-                    grid_indexer=grid_indexer,
+            return result
+        else:  # len(grid_dims)>1; _validate_indexers should have crashed.
+            raise AssertionError("internal implementation error if reached this line")
+
+    def sel(
+        self,
+        indexers: Mapping[Any, Any] | None = None,
+        method: str | None = None,
+        tolerance: float | Iterable[float] | None = None,
+        drop: bool = False,
+        **indexers_kwargs: Any,
+    ):
+        """Returns a new dataset with each array indexed by labels, instead of indices,
+        along the specified dimension(s).
+
+        Grid dimensions ('n_node', 'n_edge', 'n_face') are treated specially. Any one of them
+        can be indexed, regardless of data location, and the result will be sliced to form the
+        minimal grid of faces containing all the nodes, edges, or faces specified. For example,
+        using n_edge=7 selects just the two faces touching edge 7. For data on 'n_face',
+        the result would have 'n_face' with just those two faces. For data on 'n_edge',
+        the result would have 'n_edge' with all edges located on either of those two faces.
+
+        Grid dimension indexers cannot have more than 1 dimension (such as a 2D DataArray).
+        Grid dimensions are never renamed (even if indexed by 1D DataArray with different dim name).
+        Grid dimension indexer cannot have a non-grid dimension which exists in the original UxDataset.
+
+        By default, grid dims do not have coordinates assigned. But, if they have
+        been assigned, `.sel()` respects them in the intuitive way. For example,
+        using `.sel(n_face=30)` for data with `n_face` coordinates [0,10,20,30,40]
+        would be equivalent to using `.isel(n_face=3)`. Meanwhile, if the data
+        does not contain the specified grid dim (as in the n_edge=7 example above),
+        it also cannot contain coordinates along that grid dim,
+        so in that case `.sel()` performs index-based selection just like `.isel()`.
+
+        Under the hood, this method is powered by using pandas's powerful Index
+        objects. This makes label based indexing essentially just as fast as
+        using integer indexing.
+
+        It also means this method uses pandas's (well documented) logic for
+        indexing. This means you can use string shortcuts for datetime indexes
+        (e.g., '2000-01' to select all values in January 2000). It also means
+        that slices are treated as inclusive of both the start and stop values,
+        unlike normal Python indexing, for any dimensions with coordinate labels.
+        (Dimensions without coordinates treat slices normally.)
+
+        Parameters
+        ----------
+        indexers : dict, optional
+            A dict with keys matching dimensions and values given
+            by scalars, slices or arrays of tick labels. For dimensions with
+            multi-index, the indexer may also be a dict-like object with keys
+            matching index level names.
+            If DataArrays are passed as indexers, xarray-style indexing will be
+            carried out (see :ref:`indexing` for the details),
+            with one exception: grid dimensions will never be renamed.
+            One of indexers or indexers_kwargs must be provided.
+        method : {None, "nearest", "pad", "ffill", "backfill", "bfill"}, optional
+            Method to use for inexact matches:
+
+            * None (default): only exact matches
+            * pad / ffill: propagate last valid index value forward
+            * backfill / bfill: propagate next valid index value backward
+            * nearest: use nearest valid index value
+
+            Can only provide ``method`` if all indexed dims actually have coords,
+            else raises ValueError (consistent with xarray sel() behavior).
+        tolerance : optional
+            Maximum distance between original and new labels for inexact
+            matches. The values of the index at the matching locations must
+            satisfy the equation ``abs(index[indexer] - target) <= tolerance``.
+            Can only provide ``tolerance`` if all indexed dims actually have coords,
+            else raises ValueError (consistent with xarray sel() behavior).
+        drop : bool, optional
+            If ``drop=True``, drop coordinates variables in `indexers` instead
+            of making them scalar.
+        **indexers_kwargs : {dim: indexer, ...}, optional
+            The keyword arguments form of ``indexers``.
+            One of indexers or indexers_kwargs must be provided.
+
+        Returns
+        -------
+        obj : UxDataset
+            A new UxDataset with the same contents as this dataset, except each
+            variable and dimension is indexed by the appropriate indexers,
+            and the uxgrid indexed appropriately as well, if indexing any grid dim.
+            If indexer DataArrays have coordinates that do not conflict with
+            this object, then these coordinates will be attached,
+            except that 1D coordinates of indexers applied along a grid dimension will
+            only be included if it is 'n_face' and the data also has 'n_face' dimension.
+            In general, each array's data will be a view of the array's data
+            in this dataset, unless indexing along a grid dimension or otherwise
+            triggering vectorized indexing by using an array indexer,
+            in which case the data will be a copy.
+        """
+        indexers, grid_dims = _validate_indexers(
+            indexers, indexers_kwargs, "sel", ignore_grid=False
+        )  # (sel doesn't support ignore_grid=True option)
+
+        if len(grid_dims) == 0:
+            # no grid dims --> just call xarray's sel
+            return type(self)(
+                self.to_xarray().sel(
+                    indexers=indexers,
+                    method=method,
+                    tolerance=tolerance,
+                    drop=drop,
+                ),
+                uxgrid=self.uxgrid,
+            )
+        elif len(grid_dims) == 1:
+            # pop off the one grid‐dim indexer
+            grid_dim = next(iter(grid_dims))
+            indexers = indexers.copy()  # don't modify the original dict
+            grid_indexer = indexers.pop(grid_dim)
+            if grid_dim in self.coords:  # label-based indexing
+                grid_indices = _resolve_coordinate_labels_to_indices(
+                    grid_dim,
+                    grid_indexer,
+                    self.coords[grid_dim],
+                    method=method,
+                    tolerance=tolerance,
                 )
-
-                if indexers:
-                    ds = xr.Dataset.isel(
-                        ds, indexers=indexers, drop=drop, missing_dims=missing_dims
+            else:  # index-based indexing
+                # crash if provided `method` or `tolerance`, as promised in docstring;
+                # (this error logic matches xarray's error logic in this case.)
+                if method is not None or tolerance is not None:
+                    options = {"method": method, "tolerance": tolerance}
+                    raise ValueError(
+                        f"cannot supply selection options {options} "
+                        f"for dimension {grid_dim!r} that has no associated coordinate or index"
                     )
+                grid_indices = grid_indexer
 
-                return type(self)(ds, uxgrid=sliced_grid)
-            else:
-                return type(self)(
-                    super().isel(
-                        indexers=indexers or None,
-                        drop=drop,
-                        missing_dims=missing_dims,
-                    ),
-                    uxgrid=self.uxgrid,
-                )
+            # offload the grid-indexing work to isel():
+            result = self.isel({grid_dim: grid_indices}, drop=drop)
 
-        return super().isel(
-            indexers=indexers or None,
-            drop=drop,
-            missing_dims=missing_dims,
-        )
+            # special case: if grid_dim in indexer and result.coords, ensure consistency.
+            # (all other coords' consistency checks already occurred in isel().)
+            _assert_grid_dim_coord_consistent_if_in_both(result, grid_dim, grid_indexer)
+
+            # index by other dims if any remain:
+            ds = result.to_xarray().sel(
+                indexers=indexers,  # (grid_dim indexer was popped)
+                method=method,
+                tolerance=tolerance,
+                drop=drop,
+            )
+
+            return type(self)(ds, uxgrid=result.uxgrid)
+        else:  # len(grid_dims)>1; _validate_indexers should have crashed.
+            raise AssertionError("internal implementation error if reached this line")
 
     def __getattribute__(self, name):
         """Intercept accessor method calls to return Ux-aware accessors."""
@@ -535,7 +759,7 @@ class UxDataset(xr.Dataset):
         # For all other attributes, use the default behavior
         return super().__getattribute__(name)
 
-    def info(self, buf: IO = None, show_attrs=False) -> None:
+    def info(self, buf: IO | None = None, show_attrs=False) -> None:
         """Concise summary of Dataset variables and attributes including grid
         topology information stored in the ``uxgrid`` property.
 
@@ -601,9 +825,11 @@ class UxDataset(xr.Dataset):
         Parameters
         ----------
         quadrature_rule : str, optional
-            Quadrature rule to use. Defaults to "triangular".
+            Quadrature rule used to compute the face areas, one of
+            ``"triangular"`` (default) or ``"gaussian"``. Forwarded to
+            :meth:`UxDataArray.integrate`.
         order : int, optional
-            Order of quadrature rule. Defaults to 4.
+            Order of the quadrature rule. Defaults to 4.
 
         Returns
         -------
@@ -616,20 +842,27 @@ class UxDataset(xr.Dataset):
         Open a UXarray dataset and integrate every data variable
 
         >>> import uxarray as ux
-        >>> uxds = ux.open_dataset("grid.ug", "centroid_pressure_data_ug")
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
         >>> integral = uxds.integrate()
 
-        Access the integral of a single variable
+        Access the integral of a single variable (approximately 4*pi)
 
-        >>> integral["psi"]
+        >>> integral["psi"].item()  # doctest: +NUMBER
+        12.5664
         """
         integrated_vars = {}
         skipped = []
 
+        # Outside the loop so a bad rule/order raises instead of being
+        # reported as skipped variables, and areas are computed once.
+        face_areas = None
+        if any(uxda._face_centered() for uxda in self.values()):
+            face_areas = _integration_face_areas(self.uxgrid, quadrature_rule, order)
+
         for name, uxda in self.items():
             try:
-                integrated_vars[name] = uxda.integrate(
-                    quadrature_rule=quadrature_rule, order=order
+                integrated_vars[name] = uxda._integrate(
+                    quadrature_rule, order, face_areas=face_areas
                 )
             except ValueError:
                 # Variable is not mapped to the grid (or its location is not
@@ -676,26 +909,90 @@ class UxDataset(xr.Dataset):
         return UxDataArray(xarr, uxgrid=self._uxgrid)
         # _uxgrid not uxgrid; converting to UxDataArray is not a grid-aware method.
 
-    def to_xarray(self, grid_format: str = "UGRID") -> xr.Dataset:
+    def neighborhood(self, r: float = 1.0) -> DatasetNeighborhood:
+        """Groups every grid-mapped data variable by the elements within ``r``
+        degrees of each grid element, to be reduced over by a method of the
+        returned :class:`DatasetNeighborhood`.
+
+        Parameters
+        ----------
+        r : float, default=1.
+            Radius of the neighborhood, in degrees.
+
+        Returns
+        -------
+        DatasetNeighborhood
+            Carrying the same reductions as :meth:`UxDataArray.neighborhood`,
+            applied to every data variable at once. Each returns a
+            ``UxDataset``.
+
+        Notes
+        -----
+        Variables without a grid dimension are passed through unchanged.
+
+        Variables mapped to the same grid location share one neighbor query, so
+        reducing a dataset costs one query per location present rather than one
+        per variable.
+
+        Examples
+        --------
+        Apply a mean filter to all grid-mapped variables in a dataset:
+
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
+        >>> uxds_smooth = uxds.neighborhood(r=5.0).mean()
+
+        See Also
+        --------
+        UxDataArray.neighborhood : Reduce a single data variable.
+        Grid.neighborhood : Neighborhood for one grid location, without data.
+        UxDataArray.zonal_mean : Average over latitude bands.
+        UxDataArray.azimuthal_mean : Average over rings of constant great-circle distance.
         """
-        Converts a ``ux.UXDataset`` to a ``xr.Dataset``.
+        return DatasetNeighborhood(self, r=r)
+
+    def to_xarray(self, grid_format: str = "UGRID") -> xr.Dataset:
+        """returns a shallow copy of this ``UxDataset`` as a plain ``xr.Dataset``.
 
         Parameters
         ----------
         grid_format : str, default="UGRID"
-            The format in which to convert the grid. Supported values are "UGRID" and "HEALPix". The dimensions will
-            match the selected grid format.
+            The format in which to convert the grid. Supported values are "UGRID" and "HEALPix".
+            If "HEALPix", renames "n_face" dimension to "cell" in the result.
+            Otherwise, dimensions are kept unchanged.
 
         Returns
         -------
         xr.Dataset
-            The ``ux.UXDataset`` represented as a ``xr.Dataset``
+            The ``ux.UxDataset`` represented as a ``xr.Dataset``
         """
+        # Equivalent to the "naive" xr.Dataset(self.data_vars, coords=self.coords, attrs=self.attrs)
+        # but internally here uses _construct_direct() for efficiency, to avoid validation checks,
+        # since a valid UxDataset is already guaranteed to be a valid xr.Dataset.
+        variables = {k: v.copy(deep=False) for k, v in self._variables.items()}
+        for k, v in variables.items():
+            if k not in self._coord_names:
+                v.encoding = {}  # matches the "naive" implementation's behavior
+        result = xr.Dataset._construct_direct(
+            variables=variables,
+            coord_names=set(self._coord_names),
+            dims=dict(self._dims),
+            attrs=dict(self.attrs),
+            indexes=dict(self._indexes),
+        )
         if grid_format == "HEALPix":
-            ds = self.rename_dims({"n_face": "cell"})
-            return xr.Dataset(ds.data_vars, coords=ds.coords, attrs=ds.attrs)
+            result = result.rename_dims({"n_face": "cell"})
+        return result
 
-        return xr.Dataset(self.data_vars, coords=self.coords, attrs=self.attrs)
+    def astype(self, dtype, **kw_super):
+        """Copy of this uxarray object, with data cast to a specified type.
+        Leaves coordinate dtype unchanged.
+
+        Behaves just like :meth:`xarray.Dataset.astype`, except that
+        the returned object is a UxDataset with same uxgrid as the input.
+        """
+        da = super().astype(dtype, **kw_super)
+        return type(self)(da, uxgrid=self._uxgrid)
 
     def get_dual(self):
         """Compute the dual mesh for a dataset, returns a new dataset object.
@@ -704,42 +1001,46 @@ class UxDataset(xr.Dataset):
         --------
         dual : uxds
             Dual Mesh `uxds` constructed
+
+        Raises
+        ------
+        GridInvalidError
+            If any face still references a coincident duplicate node.
         """
+        grid = self.uxgrid
+        if _check_duplicate_nodes_indices(grid):
+            raise GridInvalidError(
+                "Duplicate nodes found in UxDataset's uxgrid; cannot get_dual()"
+            )
 
-        if _check_duplicate_nodes_indices(self.uxgrid):
-            raise GridInvalidError("Duplicate nodes found, cannot construct dual")
-
-        if self.uxgrid.partial_sphere_coverage:
+        if grid.partial_sphere_coverage:
             warn(
                 "This mesh is partial, which could cause inconsistent results and data will be lost",
                 Warning,
             )
 
-        # Get dual mesh node face connectivity
-        dual_node_face_conn = construct_dual(grid=self.uxgrid)
-
-        # Construct dual mesh
-        dual = self.uxgrid.from_topology(
-            self.uxgrid.face_lon.values,
-            self.uxgrid.face_lat.values,
-            dual_node_face_conn,
-        )
+        # Get dual mesh node face connectivity and the primal nodes represented
+        # by its faces.
+        dual_face_indices = _dual_face_indices(grid)
+        dual = grid.get_dual()
 
         # Initialize new dataset
-        dataset = uxarray.UxDataset(uxgrid=dual)
+        dataset = type(self)(uxgrid=dual)
 
         # Dictionary to swap dimensions
         dim_map = {"n_face": "n_node", "n_node": "n_face"}
 
         # For each data array in the dataset, reconstruct the data array with the dual mesh
         for var in self.data_vars:
+            data = self[var]
+            if "n_node" in data.dims:
+                data = data.isel(n_node=dual_face_indices, ignore_grid=True)
+
             # Get correct dimensions for the dual
-            dims = [dim_map.get(dim, dim) for dim in self[var].dims]
+            dims = [dim_map.get(dim, dim) for dim in data.dims]
 
             # Construct the new data array
-            uxda = uxarray.UxDataArray(
-                uxgrid=dual, data=self[var].data, dims=dims, name=var
-            )
+            uxda = UxDataArray(uxgrid=dual, data=data.data, dims=dims, name=var)
 
             # Add data array to dataset
             dataset[var] = uxda
@@ -751,23 +1052,219 @@ class UxDataset(xr.Dataset):
 
     where.__doc__ = xr.Dataset.where.__doc__
 
-    def sel(
-        self, indexers=None, method=None, tolerance=None, drop=False, **indexers_kwargs
-    ):
-        return UxDataset(
-            self.to_xarray().sel(
-                indexers=indexers,
-                method=method,
-                tolerance=tolerance,
-                drop=drop,
-                **indexers_kwargs,
-            ),
-            uxgrid=self.uxgrid,
-        )
-
-    sel.__doc__ = xr.Dataset.sel.__doc__
-
     def fillna(self, value: Any):
         return UxDataset(super().fillna(value), uxgrid=self._uxgrid)
 
     fillna.__doc__ = xr.Dataset.fillna.__doc__
+
+    # --- methods which just apply iteratively across data_vars --- #
+
+    def _apply_across_data_vars(
+        self, method, grid_dims=GRID_DIMS, *method_args, **method_kwargs
+    ):
+        """Apply method to each relevant data_var in self with any grid_dims,
+        returning a Dataset formed by the results, keeping all other data_vars unchanged.
+
+        If any data_var has a grid_dim (one of GRID_DIMS) not in `grid_dims`, crash with
+        DataCenteringError. (E.g. "n_node" but method doesn't support node-centered data.)
+        Also crash with DataCenteringError if any coordinate has a grid_dim not in `grid_dims`.
+        Also crash with DataCenteringError if none of the supported grid_dims appear in self.
+
+        Parameters
+        ----------
+        method : str or callable
+            The method to apply to each relevant data_var.
+            str --> attribute of data_var, e.g. 'zonal_mean' --> data_var.zonal_mean()
+            callable --> called with data_var as first argument.
+        grid_dims : list of str
+            The grid dimensions supported by `method`.
+            The method is applied to all data_vars containing at least one of these dims.
+            If any data_var has a grid_dim not in `grid_dims`, crash with DataCenteringError.
+        remaining args and kwargs get passed to `method`.
+
+        Returns
+        -------
+        UxDataset or xr.Dataset
+            Results of applying `method` where relevant, keeping other data_vars unchanged.
+            Type is UxDataset if `method` returns UxDataArray for any data_var, else xr.Dataset.
+        """
+        assert not isinstance(
+            grid_dims, str
+        )  # made a typo if grid_dims is a single string!
+        _grid_dims_as_a_set = set(grid_dims)
+
+        # eager crash if self not centered properly for method
+        if not any(dim in self.dims for dim in _grid_dims_as_a_set):
+            raise DataCenteringError(
+                f"Expected {type(self).__name__}.dims to contain at least 1 grid dimension "
+                f"supported by {method!r}, i.e. one of {grid_dims}, but got dims={self.dims}."
+            )
+
+        # eager crash if any data_var not centered properly
+        for name, da in self.data_vars.items():
+            da_grid_dims = set(da.dims).intersection(GRID_DIMS)
+            if len(da_grid_dims) > 0 and not (da_grid_dims <= _grid_dims_as_a_set):
+                raise DataCenteringError(
+                    f"Data variable {name!r} has grid dimension(s) {da_grid_dims} which are "
+                    f"not supported by method {method!r}. Supported grid dimensions: {grid_dims}."
+                )
+
+        # separately track coords not attached to any data_var
+        bonus_coords = {}
+        for coord in self.coords:
+            for data_var in self.data_vars.values():
+                if coord in data_var.coords:
+                    break
+            else:  # didn't break
+                bonus_coords[coord] = self.coords[coord]
+
+        # eager crash if any bonus coord not centered properly
+        for name, da in bonus_coords.items():
+            da_grid_dims = set(da.dims).intersection(GRID_DIMS)
+            if len(da_grid_dims) > 0 and not (da_grid_dims <= _grid_dims_as_a_set):
+                raise DataCenteringError(
+                    f"Coordinate {name!r} has grid dimension(s) {da_grid_dims} which are "
+                    f"not supported by method {method!r}. Supported grid dimensions: {grid_dims}"
+                )
+
+        # actually compute the results (for data_vars)
+        results = {}
+        for name, da in self.data_vars.items():
+            if any(dim in da.dims for dim in GRID_DIMS):
+                if isinstance(method, str):
+                    results[name] = getattr(da, method)(*method_args, **method_kwargs)
+                else:
+                    results[name] = method(da, *method_args, **method_kwargs)
+            else:
+                results[name] = da
+
+        # return UxDataset if any result is a UxDataArray, else xr.Dataset
+        _ux_kws = {}
+        if any(isinstance(res, UxDataArray) for res in results.values()):
+            cls = type(self)
+            _ux_kws["uxgrid"] = self._uxgrid
+        else:
+            cls = xr.Dataset
+        return cls(results, coords=bonus_coords, attrs=self.attrs, **_ux_kws)
+
+    def zonal_mean(
+        self, lat=(-90, 90, 10), *, conservative: bool = False, **kw_uxda_zonal_mean
+    ):
+        """Returns averages of face-centered data_vars along lines or bands of constant latitude,
+        as an xr.Dataset with new "latitudes" dimension.
+        Only affects data_vars with grid dimensions; everything else is passed through unchanged.
+
+        The weighting method and the output size depend on the ``conservative`` flag:
+
+        - ``conservative=False``: weight contributions by each face's overlap with a given
+          line of constant latitude. ``lat`` indicates which lines to use.
+          (E.g., the default lat=(-90, 90, 10) produces a result with 19 latitudes,
+          -90, -80, ..., 90, corresponding to means at -90, -80, ..., 90 degrees.)
+        - ``conservative=True``: weight contributions by each face's overlap with a given
+          band of latitude. ``lat`` indicates the edges of the bands to use.
+          (E.g., the default lat=(-90, 90, 10) produces a result with 18 latitudes,
+          -85, -75, ..., 85, corresponding to means over the bands from
+          -90 to -80, -80 to -70, ..., and 80 to 90 degrees.)
+          Using ``conservative=True`` preserves integral quantities.
+
+        For more details about parameters, see :meth:`UxDataArray.zonal_mean`.
+        """
+        kw = dict(lat=lat, conservative=conservative, **kw_uxda_zonal_mean)
+        return self._apply_across_data_vars("zonal_mean", ("n_face",), **kw)
+
+    def zonal_average(
+        self, lat=(-90, 90, 10), *, conservative: bool = False, **kw_uxda_zonal_mean
+    ):
+        """Alias of zonal_mean. For full docstring, see :meth:`UxDataset.zonal_mean`."""
+        return self.zonal_mean(lat=lat, conservative=conservative, **kw_uxda_zonal_mean)
+
+    def zonal_anomaly(self, lat=(-90, 90, 10), *, conservative: bool = False):
+        """Return UxDataset with zonal anomaly of face-centered data_vars (values minus zonal means),
+        Only affects data_vars with grid dimensions; everything else is passed through unchanged.
+
+        For more details about parameters, see :meth:`UxDataArray.zonal_anomaly`.
+        """
+        kw = {"lat": lat, "conservative": conservative}
+        return self._apply_across_data_vars("zonal_anomaly", ("n_face",), **kw)
+
+    def azimuthal_mean(
+        self,
+        center_coord,
+        outer_radius: float,
+        radius_step: float,
+        *,
+        return_hit_counts: bool = False,
+    ) -> xr.Dataset:
+        """Return averages of face-centered data_vars along circles of constant great-circle distance
+        from ``center_coord`` (lon, lat), as an xr.Dataset with new "radius" dimension.
+        Only affects data_vars with grid dimensions; everything else is passed through unchanged.
+
+        (Does not yet support ``return_hit_counts`` option.)
+
+        For more details about parameters, see :meth:`UxDataArray.azimuthal_mean`.
+        """
+        if return_hit_counts:
+            raise NotImplementedError(
+                f"{type(self).__name__}.azimuthal_mean(..., return_hit_counts=True)"
+            )
+        kw = {
+            "center_coord": center_coord,
+            "outer_radius": outer_radius,
+            "radius_step": radius_step,
+        }
+        return self._apply_across_data_vars("azimuthal_mean", ("n_face",), **kw)
+
+    azimuthal_average = azimuthal_mean  # alias
+
+    def weighted_mean(self, weights=None):
+        """Return UxDataset of weighted means of data_vars. If weights are not provided:
+
+        - For face-centered data, use face areas as weights (i.e., area-weighted mean).
+        - For edge-centered data, use edge lengths as weights.
+        - For node-centered data, crash with DataCenteringError.
+
+        If weights are provided, they are treated as weights along the grid dimension,
+        ("n_face", "n_edge", or "n_node") and must be 1D with appropriate length.
+        If weights are provided, and multiple grid dimensions appear throughout data_vars,
+        raise DataCenteringError, or NotImplementedError if weights is a 1D DataArray
+        with a grid dimension that appears in this dataset's dims.
+
+        Mathematically equivalent to sum(self * weights) / sum(weights),
+        where the first sum is taken along the grid dimension.
+
+        For more details and full docstring, see :meth:`UxDataArray.weighted_mean`.
+        """
+        if weights is None:
+            return self._apply_across_data_vars(
+                "weighted_mean", ("n_face", "n_edge"), weights=None
+            )
+        # else:
+        grid_dims = self._grid_dims
+        if len(grid_dims) > 1:
+            if (
+                isinstance(weights, xr.DataArray)
+                and len(weights.dims) == 1
+                and weights.dims[0] in grid_dims
+            ):
+                raise NotImplementedError(
+                    "uxds.weighted_mean(..., weights=1D DataArray with dim in uxds's grid dims) "
+                    f"when uxds (a {type(self).__name__}) has multiple grid dims."
+                )
+                # This case has an intuitive, unambiguous way it could be implemented:
+                # simply apply weighted_mean() only along data_vars with the grid dim from weights,
+                # skipping data_vars with other grid dims.
+                # Doing this would require updating _apply_across_data_vars accordingly first, because
+                # currently it crashes if any data_var has a grid dim not in its input ``grid_dims``.
+            else:
+                raise DataCenteringError(
+                    f"uxds.weighted_mean(..., weights=...) when uxds (a {type(self).__name__}) "
+                    f"has multiple grid dims ({grid_dims}). Provide weights=None, or try again "
+                    f"with a subset of data_vars that all share the same grid dim."
+                )
+                # Note: after filling in the implementation of the 1D xr.DataArray with grid_dim
+                # case above, update this error message too, to also suggest providing weights as
+                # an xr.DataArray with the desired grid dim.
+        else:
+            return self._apply_across_data_vars(
+                "weighted_mean", grid_dims, weights=weights
+            )

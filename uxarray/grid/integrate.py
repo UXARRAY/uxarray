@@ -10,6 +10,7 @@ from uxarray.grid.intersections import (
     gca_const_lat_intersection,
     get_number_of_intersections,
 )
+from uxarray.utils.parallel import parallel_njit
 
 DUMMY_EDGE_VALUE = [INT_FILL_VALUE, INT_FILL_VALUE, INT_FILL_VALUE]
 
@@ -144,29 +145,20 @@ def _zonal_face_weights_robust(
     intervals_df = pl.DataFrame(intervals_list)
 
     # Process intervals to get overlap contributions
-    try:
-        overlap_contributions, total_length = _process_overlapped_intervals(
-            intervals_df
-        )
+    overlap_contributions, total_length = _process_overlapped_intervals(intervals_df)
 
-        # Build final weights dict
-        weights = {}
-        n_faces = len(faces_edges_cart_candidate)
-        for face_index in range(n_faces):
-            # fraction of total for this face
-            weights[face_index] = (
-                overlap_contributions.get(face_index, 0.0) / total_length
-            )
+    # Build final weights dict
+    weights = {}
+    n_faces = len(faces_edges_cart_candidate)
+    for face_index in range(n_faces):
+        # fraction of total for this face
+        weights[face_index] = overlap_contributions.get(face_index, 0.0) / total_length
 
-        # Return as Polars DataFrame
-        weights_df = pl.DataFrame(
-            list(weights.items()), schema=["face_index", "weight"], orient="row"
-        )
-        return weights_df
-
-    except ValueError:
-        # If an exception occurs, you can print debug info here if needed
-        raise
+    # Return as Polars DataFrame
+    weights_df = pl.DataFrame(
+        list(weights.items()), schema=["face_index", "weight"], orient="row"
+    )
+    return weights_df
 
 
 def _get_zonal_face_interval(
@@ -230,19 +222,19 @@ def _get_zonal_face_interval(
         )
 
         # Handle special wrap-around cases (crossing anti-meridian, etc.)
-        if face_lon_bound_left >= face_lon_bound_right or (
-            face_lon_bound_left == 0 and face_lon_bound_right == 2 * np.pi
+        if (
+            face_lon_bound_left >= face_lon_bound_right
+            or (face_lon_bound_left == 0 and face_lon_bound_right == 2 * np.pi)
+        ) and not (
+            (pt_lon_max >= np.pi and pt_lon_min >= np.pi)
+            or (0 <= pt_lon_max <= np.pi and 0 <= pt_lon_min <= np.pi)
         ):
-            if not (
-                (pt_lon_max >= np.pi and pt_lon_min >= np.pi)
-                or (0 <= pt_lon_max <= np.pi and 0 <= pt_lon_min <= np.pi)
-            ):
-                if pt_lon_max != 2 * np.pi and pt_lon_min != 0:
-                    # Add wrap-around points
-                    longitudes = np.append(longitudes, [0.0, 2 * np.pi])
-                elif pt_lon_max >= np.pi and pt_lon_min == 0:
-                    # If min is 0, but we really need 2*pi
-                    longitudes[longitudes == 0] = 2.0 * np.pi
+            if pt_lon_max != 2 * np.pi and pt_lon_min != 0:
+                # Add wrap-around points
+                longitudes = np.append(longitudes, [0.0, 2 * np.pi])
+            elif pt_lon_max >= np.pi and pt_lon_min == 0:
+                # If min is 0, but we really need 2*pi
+                longitudes[longitudes == 0] = 2.0 * np.pi
 
         # Sort unique longitudes
         longitudes = np.unique(longitudes)
@@ -260,6 +252,7 @@ def _get_zonal_face_interval(
 
     except ValueError as e:
         default_print_options = np.get_printoptions()
+        # TODO: what is build_latlon_box?
         if str(e) == (
             "No intersections are found for the face, please make sure the "
             "build_latlon_box generates the correct results"
@@ -344,7 +337,7 @@ def _process_overlapped_intervals(intervals_df: pl.DataFrame):
                 active_faces.remove(face_idx)
             else:
                 raise ValueError(
-                    f"Error: Trying to remove face_idx {face_idx} not in active_faces"
+                    f"Cannot end interval for currently-inactive face_idx {face_idx}, at position {position}."
                 )
 
         last_position = position
@@ -433,7 +426,9 @@ def _get_faces_constLat_intersection_info(
         # If the unique intersections numbers is larger than n_edges * 2, then it means the face is concave
         if len(unique_intersections) > len(valid_edges) * 2:
             raise ValueError(
-                "UXarray doesn't support concave face with intersections points as currently, please modify your grids accordingly"
+                "Concave face found, but not supported by UXarray and would lead to incorrect results "
+                "during _get_faces_constLat_intersection_info."
+                f"\nFace edges cartesian coordinates: {face_edges_cart}"
             )
         else:
             # Now return all the intersections points and the pt_lon_min, pt_lon_max
@@ -451,7 +446,8 @@ def _get_faces_constLat_intersection_info(
             return unique_intersections, pt_lon_min, pt_lon_max
     elif len(unique_intersections) == 0:
         raise ValueError(
-            "No intersections are found for the face, please make sure the build_latlon_box generates the correct results"
+            "Found 0 intersections for this face, expected at least 1."
+            f"\nFace edges cartesian coordinates: {face_edges_cart}"
         )
 
 
@@ -594,7 +590,7 @@ def _compute_face_arc_length(face_edges_xyz, z):
     return total_length
 
 
-@njit(cache=True, parallel=True)
+@parallel_njit
 def _zonal_face_weights_util_numba(
     face_edges_xyz: np.ndarray,
     n_edges_per_face: np.ndarray,
@@ -665,11 +661,10 @@ def _zonal_face_weights(
         Array of weights for each face intersecting the latitude line
     """
 
-    if check_equator:
-        # If near equator, use original approach
-        if np.isclose(z, 0.0, atol=ERROR_TOLERANCE):
-            overlap_result = _zonal_face_weights_robust(face_edges_xyz, z, face_bounds)
-            return overlap_result["weight"].to_numpy()
+    # If near equator, use original approach
+    if check_equator and np.isclose(z, 0.0, atol=ERROR_TOLERANCE):
+        overlap_result = _zonal_face_weights_robust(face_edges_xyz, z, face_bounds)
+        return overlap_result["weight"].to_numpy()
 
     # Otherwise, use the Numba approach
     return _zonal_face_weights_util_numba(face_edges_xyz, n_edges_per_face, z)
