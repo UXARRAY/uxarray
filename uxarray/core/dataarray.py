@@ -2592,21 +2592,27 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
         """Slices a  ``UxDataArray`` from a sliced ``Grid``, using cached
         indices to correctly slice the data variable."""
 
-        # index with the underlying arrays, so coordinates on the sliced grid
-        # (e.g. a stray ``time``) aren't aligned against, or attached to, the data
+        def _indexer(name):
+            # index with the underlying arrays, so coordinates on the sliced grid
+            # (e.g. a stray ``time``) aren't aligned against, or attached to, the data
+            indices = sliced_grid._ds[name].data
+            # an empty integer array can make some lazy backends (e.g. older
+            # netCDF4) return the wrong shape on load, so use an empty slice
+            return slice(0, 0) if indices.size == 0 else indices
+
         if self._face_centered():
             da_sliced = self.isel(
-                n_face=sliced_grid._ds["_subgrid_face_indices"].data, ignore_grid=True
+                n_face=_indexer("_subgrid_face_indices"), ignore_grid=True
             )
 
         elif self._edge_centered():
             da_sliced = self.isel(
-                n_edge=sliced_grid._ds["_subgrid_edge_indices"].data, ignore_grid=True
+                n_edge=_indexer("_subgrid_edge_indices"), ignore_grid=True
             )
 
         elif self._node_centered():
             da_sliced = self.isel(
-                n_node=sliced_grid._ds["_subgrid_node_indices"].data, ignore_grid=True
+                n_node=_indexer("_subgrid_node_indices"), ignore_grid=True
             )
 
         else:
