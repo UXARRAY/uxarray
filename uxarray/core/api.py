@@ -132,7 +132,7 @@ def open_grid(
             )
             if _chunking:
                 errmsg += " chunk_grid=True, chunks is not None, and"
-            errmsg += " filepath={grid_filename_or_obj!r}."
+            errmsg += f" filepath={grid_filename_or_obj!r}."
             raise TypeError(errmsg)
 
     # kwargs bookkeeping

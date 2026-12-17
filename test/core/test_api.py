@@ -564,7 +564,7 @@ def test_open_dataset_chunk_grid_false(tmp_path):
 
 
 def test_open_dataset_chunk_grid_only():
-    """When chunks are provided via grid_kwargs only, ensure chunked grid, unchunked data.
+    """Ensure chunks provided via grid_kwargs only affect the grid, but not the data.
     Regression test for issue temporarily introduced while working on PR #1904.
     """
     grid_path = ux.tutorial.file_path("outCSne30-vortex", "grid")
@@ -573,7 +573,7 @@ def test_open_dataset_chunk_grid_only():
     # (sizes determine chunks dict; assert hard-coded sizes to ensure any failures
     # later are related to the chunks methods, not due to any meshfile changes.)
     assert ds.sizes['n_face'] == ds.uxgrid.sizes['n_face'] == 5400
-    # ensure chunked grid, unchunked data:
+    # ensure grid respects input chunks, data uses default chunks (i.e. full size):
     chunks = ds.uxgrid._ds.chunks
     assert chunks['n_face'] == (1800, 1800, 1800)
     assert ds.chunks['n_face'] == (5400,)
