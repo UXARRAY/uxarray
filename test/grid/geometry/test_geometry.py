@@ -58,6 +58,23 @@ def test_pole_point_inside_polygon_from_vertice_north():
     assert not result, "South pole should not be inside the polygon"
 
 
+def test_pole_point_inside_polygon_cartesian_ignores_fill_padding():
+    """Regression test for issue with the helper function _pole_point_inside_polygon_cartesian,
+    discovered during PR #1929
+    """
+    vertices = [_normalize_xyz(*v) for v in
+                [[0.5, 0.5, 0.5], [-0.5, 0.5, 0.5], [-0.5, -0.5, 0.5], [0.5, -0.5, 0.5]]]
+    fill = [float(INT_FILL_VALUE)] * 3
+    face_edge_cart = np.array([[vertices[0], vertices[1]],
+                               [vertices[1], vertices[2]],
+                               [vertices[2], vertices[3]],
+                               [vertices[3], vertices[0]],
+                               [fill, fill]])  # padding row, as in mixed-size grids
+
+    assert _pole_point_inside_polygon_cartesian('North', face_edge_cart)
+    assert not _pole_point_inside_polygon_cartesian('South', face_edge_cart)
+
+
 def test_pole_point_inside_polygon_from_vertice_south():
     vertices = [[0.5, 0.5, -0.5], [-0.5, 0.5, -0.5], [0.0, 0.0, -1.0]]
 
