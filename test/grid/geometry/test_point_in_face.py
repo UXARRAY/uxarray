@@ -5,7 +5,7 @@ import pytest
 import uxarray as ux
 from uxarray.constants import INT_FILL_VALUE
 from uxarray.grid.coordinates import _lonlat_rad_to_xyz
-from uxarray.grid.utils import _get_cartesian_face_edge_nodes_array, _get_cartesian_face_edge_nodes
+from uxarray.grid.utils import _get_cartesian_face_edge_nodes_array
 from uxarray.grid.point_in_face import _point_in_face_from_grid
 
 
