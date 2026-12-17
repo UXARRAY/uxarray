@@ -1,7 +1,7 @@
 # zizmor configuration: https://docs.zizmor.sh/configuration/
 #
-# Clean on zizmor 1.29.0 at `regular` and `pedantic` (2026-12-16), with the one
-# ignore below. Fix findings rather than adding ignores. `auditor` still flags
+# Clean at `regular` and `pedantic` on the zizmor version pinned in
+# .pre-commit-config.yaml, with the one ignore below. Fix findings rather than adding ignores. `auditor` still flags
 # secrets-outside-env in asv-benchmarking.yml, which needs a deployment
 # environment in the repository settings, not a workflow change.
 #
@@ -14,10 +14,10 @@
 # prefer whole-file entries, since line numbers go stale.
 
 rules:
-  # workflow_run lets this post comments with a write token on fork PRs (#1547);
-  # it never checks out or runs PR code. Still open: it trusts pr_number.txt
-  # from the fork's artifact, so a fork can choose which PR is commented on and
-  # what it says. No code execution; write scope is issues + pull-requests.
+  # workflow_run lets this post comments with a write token on fork PRs (#1547).
+  # It never checks out or runs PR code, and it resolves the target PR from the
+  # run's head repository, branch and commit, so a fork's results can only be
+  # posted to that fork's own PR.
   dangerous-triggers:
     ignore:
       - asv-benchmarking-comment.yml

@@ -1,6 +1,13 @@
 name: GHA Security (zizmor)
 # Audits this repository's workflows; findings go to Security > Code scanning.
 # Rule configuration: .github/zizmor.yml.
+#
+# The zizmor version has one pin: the zizmor-pre-commit `rev` in
+# .pre-commit-config.yaml, bumped by pre-commit.ci's weekly autoupdate (which
+# triggers this workflow, so any re-baselining lands in that PR). Dependabot
+# bumps zizmor-action with the other actions. The action only runs zizmor
+# versions released before it, so a rev newer than the action fails with
+# "Unknown version" until Dependabot catches up.
 on:
   pull_request:
     paths:
@@ -8,6 +15,7 @@ on:
       - '.github/actions/**'
       - '.github/dependabot.yml'
       - '.github/zizmor.yml'
+      - '.pre-commit-config.yaml'
   push:
     branches:
       - main
@@ -16,6 +24,7 @@ on:
       - '.github/actions/**'
       - '.github/dependabot.yml'
       - '.github/zizmor.yml'
+      - '.pre-commit-config.yaml'
   workflow_dispatch:
   schedule:
     - cron: '0 6 * * 1' # Mondays 06:00, for new advisories against unchanged workflows
@@ -41,14 +50,24 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Read the zizmor version from .pre-commit-config.yaml
+        id: zizmor-version
+        run: |
+          version=$(awk '/repo: *https:\/\/github\.com\/zizmorcore\/zizmor-pre-commit/ { found = 1; next }
+                         found && /^ *rev:/ { print $2; exit }' .pre-commit-config.yaml)
+          if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error file=.pre-commit-config.yaml::no zizmor-pre-commit rev found (got '$version')"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Run zizmor
-        uses: zizmorcore/zizmor-action@3dc1ecc9bcb9e94e9b2c709687979e1298497054 # v0.6.2
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           inputs: .
           persona: regular
-          # Pinned, not `latest`: releases change the audit set (1.29 made
-          # hash-pinning the default). Bump deliberately and re-baseline.
-          version: v1.29.0
+          # Pinned, not `latest`: releases change the audit set. See the header.
+          version: ${{ steps.zizmor-version.outputs.version }}
           # Uploads SARIF to the Security tab. zizmor exits 0 in SARIF mode, so
           # this step only reports; the next step is what fails the job.
           advanced-security: true
@@ -58,10 +77,10 @@ jobs:
       # (impostor-commit, known-vulnerable-actions, stale-action-refs), so it can
       # find what a local `zizmor --offline` does not.
       - name: Fail on high-severity findings
-        uses: zizmorcore/zizmor-action@3dc1ecc9bcb9e94e9b2c709687979e1298497054 # v0.6.2
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           inputs: .
-          version: v1.29.0
+          version: ${{ steps.zizmor-version.outputs.version }}
           advanced-security: false
           annotations: true
           min-severity: high
