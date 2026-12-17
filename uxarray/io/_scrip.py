@@ -513,17 +513,23 @@ def _encode_scrip(face_node_connectivity, node_lon, node_lat, face_areas):
     n_max_nodes = face_node_connectivity.shape[1]
 
     conn = face_node_connectivity.values.astype(INT_DTYPE)
-    valid_nodes_mask = conn != INT_FILL_VALUE
+    is_corner = conn != INT_FILL_VALUE
+
+    # Move each face's corners to the front of its row, keeping their order,
+    # so fill anywhere in the row (even first, as in [FILL, 0, 1, 2]) ends up
+    # as trailing padding.
+    conn = np.take_along_axis(
+        conn, np.argsort(~is_corner, axis=1, kind="stable"), axis=1
+    )
+    n_corners = is_corner.sum(axis=1)
 
     # SCRIP has no fill value for corners. A face with fewer than grid_corners
-    # vertices is written as a degenerate polygon that repeats its last valid
+    # vertices is written as a degenerate polygon that repeats its last
     # corner. Writing NaN into the padded slots instead makes the reader dedupe
     # them into a phantom NaN node, which both inflates n_node and poisons the
     # node coordinates for every downstream geometry calculation.
-    last_valid = np.maximum.accumulate(
-        np.where(valid_nodes_mask, np.arange(n_max_nodes), 0), axis=1
-    )
-    padded_conn = np.take_along_axis(conn, last_valid, axis=1)
+    last_corner = np.minimum(np.arange(n_max_nodes), n_corners[:, None] - 1)
+    padded_conn = np.take_along_axis(conn, last_corner, axis=1)
 
     reshp_lon = node_lon.values[padded_conn]
     reshp_lat = node_lat.values[padded_conn]
@@ -578,23 +584,41 @@ def grid_center_lat_lon(ds):
     center_lon : array-like
         The calculated center longitudes of the grid box based on the corner
         points. Preserves chunking when inputs are backed by Dask arrays.
+
+    Notes
+    -----
+    A corner equal to the one before it (the last corner counting as the one
+    before the first) is not a vertex and is left out: SCRIP pads a face with
+    fewer than ``grid_corners`` vertices by repeating a corner, and counting
+    the repeats would pull the center toward them. NaN corners are skipped.
     """
 
     # Calculate and create grid center lat/lon
     scrip_corner_lon = ds["grid_corner_lon"]
     scrip_corner_lat = ds["grid_corner_lat"]
+    corner_dim = scrip_corner_lat.dims[1]
+
+    is_vertex = (scrip_corner_lon != scrip_corner_lon.roll({corner_dim: 1})) | (
+        scrip_corner_lat != scrip_corner_lat.roll({corner_dim: 1})
+    )
+    # A face whose corners are all one point is centered on that point
+    is_first = xr.DataArray(
+        np.arange(scrip_corner_lat.sizes[corner_dim]) == 0, dims=corner_dim
+    )
+    is_vertex = is_vertex | (is_first & ~is_vertex.any(corner_dim))
 
     # convert to radians
     rad_corner_lon = np.deg2rad(scrip_corner_lon)
     rad_corner_lat = np.deg2rad(scrip_corner_lat)
 
-    # get nodes per face
-    nodes_per_face = rad_corner_lat.shape[1]
+    # Geographic center of each cell. Only the direction of (x, y, z) matters,
+    # so sums serve as well as means.
+    def _sum_over_vertices(values):
+        return values.where(is_vertex, 0).sum(corner_dim)
 
-    # geographic center of each cell
-    x = np.sum(np.cos(rad_corner_lat) * np.cos(rad_corner_lon), axis=1) / nodes_per_face
-    y = np.sum(np.cos(rad_corner_lat) * np.sin(rad_corner_lon), axis=1) / nodes_per_face
-    z = np.sum(np.sin(rad_corner_lat), axis=1) / nodes_per_face
+    x = _sum_over_vertices(np.cos(rad_corner_lat) * np.cos(rad_corner_lon))
+    y = _sum_over_vertices(np.cos(rad_corner_lat) * np.sin(rad_corner_lon))
+    z = _sum_over_vertices(np.sin(rad_corner_lat))
 
     center_lon = np.rad2deg(np.arctan2(y, x))
     center_lat = np.rad2deg(np.arctan2(z, np.sqrt(x**2 + y**2)))

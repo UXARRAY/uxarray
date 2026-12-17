@@ -496,6 +496,38 @@ def test_read_scrip_collapses_repeated_corners(tmp_path, chunks):
     assert ((conn >= 0) | (conn == INT_FILL_VALUE)).all()
 
 
+@pytest.mark.parametrize(
+    "padded",
+    [[1, 4, 2, _FV], [_FV, 1, 4, 2], [1, _FV, 4, 2]],
+    ids=["trailing-fill", "leading-fill", "fill-mid-row"],
+)
+def test_encode_scrip_padding_keeps_the_face(padded, tmp_path):
+    """A padded triangle is written as the same triangle, wherever its fill sits.
+
+    Its corners are packed to the front and the last one repeated, and the
+    exported center is the one the unpadded triangle gets: counting the repeat
+    would pull it toward that corner.
+    """
+    node_lon = np.array([0.0, 10.0, 10.0, 0.0, 20.0])
+    node_lat = np.array([0.0, 0.0, 10.0, 10.0, 0.0])
+    triangle = ux.Grid.from_topology(node_lon, node_lat, np.array([[1, 4, 2]]))
+    padded = ux.Grid.from_topology(
+        node_lon, node_lat, np.array([padded]), fill_value=INT_FILL_VALUE
+    )
+
+    expected = triangle.to_xarray("scrip")
+    encoded = padded.to_xarray("scrip")
+
+    nt.assert_array_equal(encoded["grid_corner_lon"], [node_lon[[1, 4, 2, 2]]])
+    nt.assert_array_equal(encoded["grid_corner_lat"], [node_lat[[1, 4, 2, 2]]])
+    for name in ("grid_center_lon", "grid_center_lat"):
+        nt.assert_allclose(encoded[name], expected[name], rtol=0, atol=1e-12)
+
+    path = tmp_path / "padded_triangle.scrip.nc"
+    encoded.to_netcdf(path)
+    nt.assert_array_equal(ux.open_grid(path).n_nodes_per_face.values, [3])
+
+
 def test_scrip_load_is_deterministic():
     """Ensure loading the same SCRIP grid file repeatedly does not change results.
     Regression test for issue #1738.
