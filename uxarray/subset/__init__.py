@@ -1,7 +1,7 @@
-from .dataarray_accessor import DataArraySubsetAccessor
+from .dataarray_accessor import DataSubsetAccessor
 from .grid_accessor import GridSubsetAccessor
 
 __all__ = (
-    "DataArraySubsetAccessor",
+    "DataSubsetAccessor",
     "GridSubsetAccessor",
 )

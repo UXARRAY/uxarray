@@ -48,7 +48,7 @@ from uxarray.grid.validation import _check_duplicate_nodes_indices
 from uxarray.io._healpix import get_zoom_from_cells
 from uxarray.plot.accessor import UxDataArrayPlotAccessor
 from uxarray.remap.accessor import RemapAccessor
-from uxarray.subset import DataArraySubsetAccessor
+from uxarray.subset import DataSubsetAccessor
 from uxarray.utils.coords import (
     _assert_grid_dim_coord_consistent_if_in_both,
     _assign_grid_dim_indexer_coords_if_appropriate,
@@ -126,7 +126,7 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
     # declare various accessors
     plot = UncachedAccessor(UxDataArrayPlotAccessor)
-    subset = UncachedAccessor(DataArraySubsetAccessor)
+    subset = UncachedAccessor(DataSubsetAccessor)
     remap = UncachedAccessor(RemapAccessor)
     cross_section = UncachedAccessor(UxDataArrayCrossSectionAccessor)
 
