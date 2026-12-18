@@ -1,25 +1,15 @@
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import numpy as np
 from numba import njit, prange
 
-from uxarray.constants import (
-    ERROR_TOLERANCE,
-    INT_DTYPE,
-    INT_FILL_VALUE,
-    POINT_IN_FACE_CULL_THRESHOLDS,
-)
-from uxarray.grid.arcs import point_within_gca
-from uxarray.grid.utils import _small_angle_of_2_vectors
-from uxarray.utils.numba_math import (
-    _numba_allclose3,
-    _numba_cross3,
-    _numba_dot3,
-    _numba_norm3,
-    _numba_sub3,
-)
+from uxarray.constants import INT_DTYPE, INT_FILL_VALUE, POINT_IN_FACE_CULL_THRESHOLDS
+from uxarray.grid.arcs import _normal_dot_value
+from uxarray.utils.computing import accucross
+from uxarray.utils.numba_math import _numba_dot3, _numba_sub3
 from uxarray.utils.parallel import parallel_njit
 
 if TYPE_CHECKING:
@@ -27,18 +17,194 @@ if TYPE_CHECKING:
 
     from uxarray.grid.grid import Grid
 
+# Return codes for _point_in_polygon_sphere.
+_LOC_OUTSIDE = 0
+_LOC_INSIDE = 1
+_LOC_ON_VERTEX = 2
+_LOC_ON_EDGE = 3
+
+# Angular uncertainty in a stored unit vector, independent of edge length.
+_EDGE_TOL_RAD = 1e-12
+_FLOAT32_EDGE_TOL_RAD = 4.0 * np.finfo(np.float32).eps
+
+
+@njit(cache=True, inline="always")
+def _dot_hilo(ax, ay, az, alx, aly, alz, bx, by, bz, blx, bly, blz):
+    """(a_hi + a_lo) . (b_hi + b_lo) for two ``accucross`` results.
+
+    The a_lo . b_lo term is O(eps^2) and dropped.
+    """
+    return _normal_dot_value(ax, ay, az, alx, aly, alz, bx, by, bz) + (
+        ax * blx + ay * bly + az * blz
+    )
+
+
+@njit(cache=True, inline="always")
+def _on_edge(
+    angular_tol,
+    orient,
+    nx,
+    ny,
+    nz,
+    lx,
+    ly,
+    lz,
+    ux,
+    uy,
+    uz,
+    ulx,
+    uly,
+    ulz,
+    vx,
+    vy,
+    vz,
+    vlx,
+    vly,
+    vlz,
+):
+    """True if q is within ``angular_tol`` radians of the minor arc a -> b.
+
+    Takes n = a x b, u = q x a, v = q x b and orient = n . q. Each test is
+    |n| times the sine of an angle, so a tolerance scaled by |n| is the same
+    angular band at every edge length.
+    """
+    norm = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if not norm > 0.0:
+        return False
+    tol = angular_tol * norm
+    if abs(orient) > tol:
+        return False
+    # -(q x a) . (a x b) = q.b - (a.b)(q.a): negative means q is before a.
+    if -_dot_hilo(ux, uy, uz, ulx, uly, ulz, nx, ny, nz, lx, ly, lz) < -tol:
+        return False
+    # (q x b) . (a x b) = q.a - (a.b)(q.b): negative means q is past b.
+    return _dot_hilo(vx, vy, vz, vlx, vly, vlz, nx, ny, nz, lx, ly, lz) >= -tol
+
+
+@njit(cache=True)
+def _point_in_polygon_sphere(q, polygon):
+    """Classify an ordered unit-sphere ring; boundary points count as inside."""
+    return _classify_polygon_nodes(q, None, polygon[:, 0], polygon[:, 1], polygon[:, 2])
+
+
+@njit(cache=True)
+def _classify_polygon_nodes(q, nodes_idx, node_x, node_y, node_z):
+    """Classify a point using signed spherical winding and compensated predicates.
+
+    The signed solid angle determines the ring orientation, preventing the
+    antipodal image from being mistaken for the polygon interior. Faces are
+    simple rings representing the smaller spherical region (less than 2*pi).
+    Boundary checks precede winding and include both vertices and minor arcs.
+
+    Parameters
+    ----------
+    q : np.ndarray, shape (3,)
+        Query point (unit vector).
+    nodes_idx : np.ndarray or None
+        Ordered node indices, or None for already ordered coordinate arrays.
+    node_x, node_y, node_z : np.ndarray
+        Unit-sphere node coordinates.
+
+    Returns
+    -------
+    int
+        Location code: _LOC_OUTSIDE (0), _LOC_INSIDE (1),
+        _LOC_ON_VERTEX (2), _LOC_ON_EDGE (3).
+    """
+    n = len(node_x) if nodes_idx is None else len(nodes_idx)
+    if n < 3:
+        return _LOC_OUTSIDE
+
+    # Lon/lat and XYZ can describe the same boundary but round differently
+    # when stored in float32. Keep the narrow band for float64 meshes.
+    angular_tol = _FLOAT32_EDGE_TOL_RAD if node_x.itemsize == 4 else _EDGE_TOL_RAD
+    # Access coordinates by node index and use scalar tuples, not per-face arrays.
+    for i in range(n):
+        idx = i if nodes_idx is None else nodes_idx[i]
+        dx = node_x[idx] - q[0]
+        dy = node_y[idx] - q[1]
+        dz = node_z[idx] - q[2]
+        if dx * dx + dy * dy + dz * dz < angular_tol * angular_tol:
+            return _LOC_ON_VERTEX
+
+    # u = q x a carries over as v = q x b of the previous edge, so each edge
+    # costs two compensated cross products.
+    i0 = 0 if nodes_idx is None else nodes_idx[0]
+    ux, uy, uz, ulx, uly, ulz = accucross(
+        q[0], q[1], q[2], node_x[i0], node_y[i0], node_z[i0]
+    )
+    winding = 0.0
+    for i in range(n):
+        ia = i if nodes_idx is None else nodes_idx[i]
+        ib = (i + 1) % n if nodes_idx is None else nodes_idx[(i + 1) % n]
+        a = (node_x[ia], node_y[ia], node_z[ia])
+        b = (node_x[ib], node_y[ib], node_z[ib])
+        nx, ny, nz, lx, ly, lz = accucross(a[0], a[1], a[2], b[0], b[1], b[2])
+        numerator = _normal_dot_value(nx, ny, nz, lx, ly, lz, q[0], q[1], q[2])
+        vx, vy, vz, vlx, vly, vlz = accucross(q[0], q[1], q[2], b[0], b[1], b[2])
+        if _on_edge(
+            angular_tol,
+            numerator,
+            nx,
+            ny,
+            nz,
+            lx,
+            ly,
+            lz,
+            ux,
+            uy,
+            uz,
+            ulx,
+            uly,
+            ulz,
+            vx,
+            vy,
+            vz,
+            vlx,
+            vly,
+            vlz,
+        ) and (_numba_dot3(q, a) >= 0.0 or _numba_dot3(q, b) >= 0.0):
+            # At least one endpoint of a minor arc is within 90 degrees.
+            # Sine tests alone cannot separate a sub-tolerance edge from its antipode.
+            return _LOC_ON_EDGE
+        # (q x a) . (q x b) keeps its sign when |q| is not exactly 1.
+        denominator = _dot_hilo(ux, uy, uz, ulx, uly, ulz, vx, vy, vz, vlx, vly, vlz)
+        winding += math.atan2(numerator, denominator)
+        ux, uy, uz, ulx, uly, ulz = vx, vy, vz, vlx, vly, vlz
+
+    # Signed area fixes ring orientation independently of q, including concavity.
+    area = 0.0
+    ia = 0 if nodes_idx is None else nodes_idx[0]
+    a = (node_x[ia], node_y[ia], node_z[ia])
+    for i in range(1, n - 1):
+        ib = i if nodes_idx is None else nodes_idx[i]
+        ic = i + 1 if nodes_idx is None else nodes_idx[i + 1]
+        b = (node_x[ib], node_y[ib], node_z[ib])
+        c = (node_x[ic], node_y[ic], node_z[ic])
+        nx, ny, nz, lx, ly, lz = accucross(b[0], b[1], b[2], c[0], c[1], c[2])
+        numerator = _normal_dot_value(nx, ny, nz, lx, ly, lz, a[0], a[1], a[2])
+        denominator = 1.0 + _numba_dot3(a, b) + _numba_dot3(b, c) + _numba_dot3(c, a)
+        area += 2.0 * math.atan2(numerator, denominator)
+    return _LOC_INSIDE if winding * np.sign(area) > math.pi else _LOC_OUTSIDE
+
+
+@njit(cache=True)
+def _face_nodes(row, n):
+    """Use a view on packed rows; skip any interspersed fill on other rows."""
+    if n < row.size:
+        for i in range(n):
+            if row[i] == INT_FILL_VALUE:
+                return row[row != INT_FILL_VALUE]
+    return row[:n]
+
 
 def _point_in_face_from_grid(point: np.ndarray, grid: Grid, fidx: int):
-    """Returns whether this point lies within the indicated face of this grid.
-    Helper function providing convenient entry point into `_point_in_face`;
-    see `_point_in_face` for full docstring.
-    """
-    n_nodes_in_face = grid.n_nodes_per_face[fidx].item()
-    nodes_idx = grid.face_node_connectivity[fidx][:n_nodes_in_face].values
-    nodes_x = grid.node_x.values
-    nodes_y = grid.node_y.values
-    nodes_z = grid.node_z.values
-    return _point_in_face(point, nodes_idx, nodes_x, nodes_y, nodes_z)
+    """Test a grid face through the node-index-based spherical predicate."""
+    n_nodes = grid.n_nodes_per_face[fidx].item()
+    nodes_idx = _face_nodes(grid.face_node_connectivity[fidx].values, n_nodes)
+    return _point_in_face(
+        point, nodes_idx, grid.node_x.values, grid.node_y.values, grid.node_z.values
+    )
 
 
 @njit(cache=True)
@@ -49,86 +215,36 @@ def _point_in_face(
     node_y: np.ndarray,
     node_z: np.ndarray,
 ) -> bool:
-    """Returns whether this point lies within the face formed by these nodes.
+    """Test a face's ordered node indices; edges and vertices count as inside."""
+    return (
+        _classify_polygon_nodes(point, nodes_idx, node_x, node_y, node_z)
+        != _LOC_OUTSIDE
+    )
 
-    Uses the spherical winding-number method, which
-    sums the signed central angles between successive vertices of the face
-    as seen from `point`.  If the total absolute winding exceeds π, the point is inside.
-    Points exactly on a node or edge also count as inside.
+
+@njit(cache=True)
+def _face_contains_point(face_edges: np.ndarray, point: np.ndarray) -> bool:
+    """Determine whether a point lies within a face using signed spherical winding.
+
+    Delegates to ``_point_in_polygon_sphere`` after extracting the vertex
+    array from the edge array. Returns True for points strictly inside the
+    face and for points exactly on an edge or vertex.
 
     Parameters
     ----------
-    point : iterable of length 3
+    face_edges : np.ndarray, shape (n_edges, 2, 3)
+        Cartesian unit-vector coordinates of each great-circle edge.
+        Each row is [start_xyz, end_xyz].
+    point : np.ndarray, shape (3,)
         3D unit-vector of the query point on the unit sphere.
-    nodes_idx : np.ndarray, shape (n_nodes_in_this_face,)
-        Node indices (within node_x, node_y, node_z) for precisely all nodes in this face.
-        Likely from `face_node_connectivity[fidx][:n_nodes_per_face[fidx]]`.
-    node_x, node_y, node_z : np.ndarray, shape (n_nodes_total,)
-        Cartesian coordinates of all nodes.
-        (This method only uses the values at indices indicated by nodes_idx.)
 
     Returns
     -------
-    inside : bool
-        True if the point is inside the face or lies exactly on a node/edge; False otherwise.
+    bool
+        True if the point is inside the face or on its boundary.
     """
-    # Rewritten from _face_contains_point_from_edges to avoids creating tiny numpy arrays.
-    # Creating tiny numpy arrays from scratch inside numba is very inefficient.
-    # (Creating tiny numpy arrays from indexing larger arrays is fine, though.)
-    # This is the main reason to provide inputs as nodes_idx and node_x, ..., instead of
-    # simply asking to provide a single array of x, y, z coordinates for all nodes;
-    # the former avoids any need to create a tiny numpy array to store the coordinates.
-
-    n_nodes = len(nodes_idx)  # number of nodes in this face
-    max_i_node = n_nodes - 1
-
-    # Check for an exact hit with any of the corner nodes
-    for i in range(n_nodes):
-        node_idx = nodes_idx[i]
-        node_xyz = (node_x[node_idx], node_y[node_idx], node_z[node_idx])
-        if _numba_allclose3(
-            node_xyz, point, rtol=ERROR_TOLERANCE, atol=ERROR_TOLERANCE
-        ):
-            return True
-
-    # Check whether point lies on any edge of the face
-    # (edges are great-circle arcs between successive nodes)
-    for i in range(n_nodes):
-        # edge is formed by nodes (a, b)
-        ai = nodes_idx[i]
-        bi = nodes_idx[i + 1] if i < max_i_node else nodes_idx[0]
-
-        a = (node_x[ai], node_y[ai], node_z[ai])
-        b = (node_x[bi], node_y[bi], node_z[bi])
-        if point_within_gca(point, a, b):
-            return True
-
-    # Apply spherical winding-number method:
-    total = 0.0
-    for i in range(n_nodes):
-        # edge is formed by nodes (a, b).
-        ai = nodes_idx[i]
-        bi = nodes_idx[i + 1] if i < max_i_node else nodes_idx[0]
-
-        a = (node_x[ai], node_y[ai], node_z[ai])
-        b = (node_x[bi], node_y[bi], node_z[bi])
-
-        vi = _numba_sub3(a, point)
-        vj = _numba_sub3(b, point)
-
-        # check if you’re right on a vertex
-        if _numba_norm3(vi) < ERROR_TOLERANCE or _numba_norm3(vj) < ERROR_TOLERANCE:
-            return True
-
-        ang = _small_angle_of_2_vectors(vi, vj)
-
-        # determine sign from cross
-        c = _numba_cross3(vi, vj)
-        sign = 1.0 if _numba_dot3(c, point) >= 0.0 else -1.0
-
-        total += sign * ang
-
-    return np.abs(total) > np.pi
+    # Slicing produces a view, not a new vertex buffer.
+    return _point_in_polygon_sphere(point, face_edges[:, 0, :]) != _LOC_OUTSIDE
 
 
 @njit(cache=True)
@@ -147,16 +263,15 @@ def _set_faces_containing_point(
     Test each candidate face to see if it contains the query point,
     setting result[i, j] = candidate_indices[k] for all k where the
     point is inside the face. j starts at 0 and increments by 1 for
-    each hit. Returns the total number of hits.
+    each hit. Returns the total number of hits, which can exceed the
+    row width; hits past the end of the row are counted but not stored.
 
     Parameters
     ----------
-    result : np.ndarray, shape (n_points, max_possible_hits)
-        Preallocated array to store face indices for each point.
-        max_possible_hits can be much less than max_candidates;
-        the maximum number of hits is n_max_face_nodes, because
-        the "worst case" of point being a node would lead to hits
-        of all faces it is a part of, but nothing else.
+    result : np.ndarray, shape (n_points, width)
+        Preallocated array to store face indices for each point. A point
+        on a node is in every face that shares the node, which can be more
+        than n_max_face_nodes (6 faces on a triangle mesh).
     point : iterable of length 3
         Cartesian unit-vector of the query point.
     candidate_indices : np.ndarray, shape (k,)
@@ -173,12 +288,15 @@ def _set_faces_containing_point(
     n_hits : int
         Number of candidate faces that contain the point.
     """
+    width = result.shape[1]
     count = 0
     for k in range(candidate_indices.shape[0]):
         fidx = candidate_indices[k]
-        nodes_idx = face_node_connectivity[fidx][: n_nodes_per_face[fidx]]
+        nodes_idx = _face_nodes(face_node_connectivity[fidx], n_nodes_per_face[fidx])
         if _point_in_face(point, nodes_idx, node_x, node_y, node_z):
-            result[i, count] = fidx
+            # Numba does not bounds-check, so never write past the row.
+            if count < width:
+                result[i, count] = fidx
             count += 1
     return count
 
@@ -193,6 +311,7 @@ def _batch_point_in_face(
     node_x: np.ndarray,
     node_y: np.ndarray,
     node_z: np.ndarray,
+    width: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Parallel entry-point: for each point, test all candidate faces in batch.
@@ -207,19 +326,20 @@ def _batch_point_in_face(
         Offsets into `flat_candidate_indices` marking each point’s slice.
     face_node_connectivity, n_nodes_per_face, node_x, node_y, node_z
         As in `_get_faces_containing_point`.
+    width : int
+        Number of result columns per point.
 
     Returns
     -------
-    results : np.ndarray, shape (n_points, max_candidates)
+    results : np.ndarray, shape (n_points, width)
         Each row lists face indices containing the corresponding point;
         unused entries are filled with `INT_FILL_VALUE`.
     counts : np.ndarray, shape (n_points,)
-        Number of valid face-hits per point.
+        Number of face hits per point. A count above ``width`` means the
+        row was truncated.
     """
     n_points = offsets.shape[0] - 1
-    results = np.full(
-        (n_points, face_node_connectivity.shape[1]), INT_FILL_VALUE, dtype=INT_DTYPE
-    )
+    results = np.full((n_points, width), INT_FILL_VALUE, dtype=INT_DTYPE)
     counts = np.zeros(n_points, dtype=INT_DTYPE)
 
     for i in prange(n_points):
@@ -354,6 +474,16 @@ def _point_in_face_query(
     if pts.ndim == 1:
         pts = pts[np.newaxis, :]
 
+    if not pts.size:
+        return np.empty((0, 1), dtype=INT_DTYPE), np.empty(0, dtype=INT_DTYPE)
+    # Scale first so squaring very large or tiny Cartesian inputs cannot
+    # overflow or underflow. A zero vector has no direction on the sphere.
+    scales = np.abs(pts).max(axis=1, keepdims=True)
+    if not np.all(np.isfinite(scales)) or np.any(scales == 0):
+        raise ValueError("Spherical point queries require finite, nonzero coordinates.")
+    pts = pts / scales
+    pts /= np.linalg.norm(pts, axis=1, keepdims=True)
+
     # Cull with k-d tree: a face can only contain a point if
     # the point is within max_face_radius of the face's center.
     kdt = source_grid._get_scipy_kd_tree()
@@ -392,13 +522,32 @@ def _point_in_face_query(
         )
 
     # Perform the batch winding‐number test
-    return _batch_point_in_face(
-        pts,
-        flat_cands,
-        offs,
+    grid_arrays = (
         source_grid.face_node_connectivity.values,
         source_grid.n_nodes_per_face.values,
         source_grid.node_x.values,
         source_grid.node_y.values,
         source_grid.node_z.values,
     )
+    width = source_grid.n_max_face_nodes
+    face_indices, counts = _batch_point_in_face(
+        pts, flat_cands, offs, *grid_arrays, width
+    )
+
+    # A point on a node can be in more faces than the row holds; re-run only
+    # those points with enough columns.
+    over = np.flatnonzero(counts > width)
+    if over.size:
+        wide = int(counts[over].max())
+        sub_cands = np.concatenate([flat_cands[offs[i] : offs[i + 1]] for i in over])
+        sub_offs = np.zeros(over.size + 1, dtype=np.int64)
+        np.cumsum(offs[over + 1] - offs[over], out=sub_offs[1:])
+        sub_indices, _ = _batch_point_in_face(
+            pts[over], sub_cands, sub_offs, *grid_arrays, wide
+        )
+        padded = np.full((counts.size, wide), INT_FILL_VALUE, dtype=INT_DTYPE)
+        padded[:, :width] = face_indices
+        padded[over] = sub_indices
+        face_indices = padded
+
+    return face_indices, counts
