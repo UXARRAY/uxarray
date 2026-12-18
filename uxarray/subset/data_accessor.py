@@ -145,6 +145,9 @@ class DataSubsetAccessor:
         """ensures self.ux_obj represents face_centered data, raising DataCenteringError if not.
         methodname can be any string, it's just used in error messages if anything gets raised.
         """
+        from uxarray.core.dataarray import UxDataArray
+        from uxarray.core.dataset import UxDataset
+
         obj = self.ux_obj
         methodname = f"{type(obj).__name__}.subset.{methodname}"
         if isinstance(obj, UxDataArray):

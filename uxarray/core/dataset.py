@@ -1137,7 +1137,9 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
             Results of applying `method` where relevant, keeping other data_vars unchanged.
             Type is UxDataset if `method` returns UxDataArray for any data_var, else xr.Dataset.
         """
-        bonus_coords = self._ensure_can_apply_across_data_vars(method, grid_dims=grid_dims)
+        bonus_coords = self._ensure_can_apply_across_data_vars(
+            method, grid_dims=grid_dims
+        )
 
         # actually compute the results (for data_vars)
         results = {}
