@@ -13,6 +13,7 @@ from .core.api import (
 )
 from .core.dataarray import UxDataArray
 from .core.dataset import UxDataset
+from .core.parallel import map_blocks
 from .grid import Grid
 
 try:
@@ -31,6 +32,7 @@ __all__ = (
     "concat",
     "errors",
     "list_grid_names",
+    "map_blocks",
     "open_dataset",
     "open_grid",
     "open_mfdataset",
