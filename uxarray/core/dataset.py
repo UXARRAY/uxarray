@@ -32,6 +32,7 @@ from uxarray.grid.validation import _check_duplicate_nodes_indices
 from uxarray.io._healpix import get_zoom_from_cells
 from uxarray.plot.accessor import UxDatasetPlotAccessor
 from uxarray.remap.accessor import RemapAccessor
+from uxarray.subset import DataSubsetAccessor
 from uxarray.utils.coords import (
     _assert_grid_dim_coord_consistent_if_in_both,
     _assign_grid_dim_indexer_coords_if_appropriate,
@@ -131,6 +132,7 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
 
     # declare plotting accessor
     plot = UncachedAccessor(UxDatasetPlotAccessor)
+    subset = UncachedAccessor(DataSubsetAccessor)
     remap = UncachedAccessor(RemapAccessor)
 
     def _repr_html_(self) -> str:
@@ -1059,6 +1061,53 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
 
     # --- methods which just apply iteratively across data_vars --- #
 
+    def _ensure_can_apply_across_data_vars(self, method, grid_dims=GRID_DIMS):
+        """preprocessing checks for _apply_across_data_var. Returns dict of "bonus coords",
+        i.e. all coords which are not attached to any data_var.
+        `method` is just used for error messages, if any checks fail.
+
+        See _apply_across_data_vars for full docstring and list of checks.
+        """
+        # (made a typo if grid_dims is a string, instead of an iterable of strings)
+        assert not isinstance(grid_dims, str)
+        _grid_dims_as_a_set = set(grid_dims)
+
+        # eager crash if self not centered properly for method
+        if not any(dim in self.dims for dim in _grid_dims_as_a_set):
+            raise DataCenteringError(
+                f"Expected {type(self).__name__}.dims to contain at least 1 grid dimension "
+                f"supported by method {method!r}, i.e. one of {grid_dims}, but got dims={self.dims}."
+            )
+
+        # eager crash if any data_var not centered properly
+        for name, da in self.data_vars.items():
+            da_grid_dims = set(da.dims).intersection(GRID_DIMS)
+            if len(da_grid_dims) > 0 and not (da_grid_dims <= _grid_dims_as_a_set):
+                raise DataCenteringError(
+                    f"Data variable {name!r} has grid dimension(s) {da_grid_dims} which are "
+                    f"not supported by method {method!r}. Supported grid dimensions: {grid_dims}."
+                )
+
+        # separately track coords not attached to any data_var
+        bonus_coords = {}
+        for coord in self.coords:
+            for data_var in self.data_vars.values():
+                if coord in data_var.coords:
+                    break
+            else:  # didn't break
+                bonus_coords[coord] = self.coords[coord]
+
+        # eager crash if any bonus coord not centered properly
+        for name, da in bonus_coords.items():
+            da_grid_dims = set(da.dims).intersection(GRID_DIMS)
+            if len(da_grid_dims) > 0 and not (da_grid_dims <= _grid_dims_as_a_set):
+                raise DataCenteringError(
+                    f"Coordinate {name!r} has grid dimension(s) {da_grid_dims} which are "
+                    f"not supported by method {method!r}. Supported grid dimensions: {grid_dims}"
+                )
+
+        return bonus_coords
+
     def _apply_across_data_vars(
         self, method, grid_dims=GRID_DIMS, *method_args, **method_kwargs
     ):
@@ -1088,44 +1137,7 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
             Results of applying `method` where relevant, keeping other data_vars unchanged.
             Type is UxDataset if `method` returns UxDataArray for any data_var, else xr.Dataset.
         """
-        assert not isinstance(
-            grid_dims, str
-        )  # made a typo if grid_dims is a single string!
-        _grid_dims_as_a_set = set(grid_dims)
-
-        # eager crash if self not centered properly for method
-        if not any(dim in self.dims for dim in _grid_dims_as_a_set):
-            raise DataCenteringError(
-                f"Expected {type(self).__name__}.dims to contain at least 1 grid dimension "
-                f"supported by {method!r}, i.e. one of {grid_dims}, but got dims={self.dims}."
-            )
-
-        # eager crash if any data_var not centered properly
-        for name, da in self.data_vars.items():
-            da_grid_dims = set(da.dims).intersection(GRID_DIMS)
-            if len(da_grid_dims) > 0 and not (da_grid_dims <= _grid_dims_as_a_set):
-                raise DataCenteringError(
-                    f"Data variable {name!r} has grid dimension(s) {da_grid_dims} which are "
-                    f"not supported by method {method!r}. Supported grid dimensions: {grid_dims}."
-                )
-
-        # separately track coords not attached to any data_var
-        bonus_coords = {}
-        for coord in self.coords:
-            for data_var in self.data_vars.values():
-                if coord in data_var.coords:
-                    break
-            else:  # didn't break
-                bonus_coords[coord] = self.coords[coord]
-
-        # eager crash if any bonus coord not centered properly
-        for name, da in bonus_coords.items():
-            da_grid_dims = set(da.dims).intersection(GRID_DIMS)
-            if len(da_grid_dims) > 0 and not (da_grid_dims <= _grid_dims_as_a_set):
-                raise DataCenteringError(
-                    f"Coordinate {name!r} has grid dimension(s) {da_grid_dims} which are "
-                    f"not supported by method {method!r}. Supported grid dimensions: {grid_dims}"
-                )
+        bonus_coords = self._ensure_can_apply_across_data_vars(method, grid_dims=grid_dims)
 
         # actually compute the results (for data_vars)
         results = {}

@@ -141,6 +141,22 @@ class DataSubsetAccessor:
 
         return self.ux_obj._slice_from_grid(grid)
 
+    def _ensure_face_centered_data(self, methodname):
+        """ensures self.ux_obj represents face_centered data, raising DataCenteringError if not.
+        methodname can be any string, it's just used in error messages if anything gets raised.
+        """
+        obj = self.ux_obj
+        methodname = f"{type(obj).__name__}.subset.{methodname}"
+        if isinstance(obj, UxDataArray):
+            if not obj._face_centered():
+                raise DataCenteringError(
+                    f"{methodname} expects face-centered data; got data with data_mapping={obj.data_mapping!r} "
+                    "(with sizes={dict(**obj.sizes)}). Consider running "
+                    "``UxDataArray.topological_mean(destination='face')`` to aggregate the data onto faces."
+                )
+        elif isinstance(obj, UxDataset):
+            obj._ensure_can_apply_across_data_vars(methodname, grid_dims=["n_face"])
+
     def constant_latitude(
         self,
         lat: float,
@@ -178,10 +194,7 @@ class DataSubsetAccessor:
         >>> cross_section = uxda.subset.constant_latitude(lat=-15.5)
 
         """
-        if not self.ux_obj._face_centered():
-            raise DataCenteringError(
-                "Cross sections are only supported for face-centered data variables."
-            )
+        self._ensure_face_centered_data("constant_latitude")
 
         faces = self.ux_obj.uxgrid.get_faces_at_constant_latitude(lat)
 
@@ -232,10 +245,7 @@ class DataSubsetAccessor:
         >>> # Extract data at 0° longitude
         >>> cross_section = uxda.subset.constant_longitude(lon=0.0)
         """
-        if not self.ux_obj._face_centered():
-            raise DataCenteringError(
-                "Cross sections are only supported for face-centered data variables."
-            )
+        self._ensure_face_centered_data("constant_longitude")
 
         faces = self.ux_obj.uxgrid.get_faces_at_constant_longitude(
             lon,
