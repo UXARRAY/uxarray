@@ -38,8 +38,8 @@ class GridSubsetAccessor:
         methods_heading += "  * bounding_box(lon_bounds, lat_bounds)\n"
         methods_heading += "  * constant_latitude(lat, lon_range)\n"
         methods_heading += "  * constant_longitude(lon, lat_range)\n"
-        methods_heading += "  * constant_latitude_interval(lats)\n"
-        methods_heading += "  * constant_longitude_interval(lons)\n"
+        methods_heading += "  * latitude_interval(lats)\n"
+        methods_heading += "  * longitude_interval(lons)\n"
 
         return prefix + methods_heading
 
@@ -104,11 +104,6 @@ class GridSubsetAccessor:
         tree = self._get_tree(coords, element)
 
         ind = tree.query_radius(coords, r)
-
-        if len(ind) == 0:
-            raise ValueError(
-                f"No elements founding within the bounding circle with radius {r} when querying {element}"
-            )
 
         return self._index_grid(ind, element, inverse_indices)
 
@@ -279,7 +274,7 @@ class GridSubsetAccessor:
         else:
             return grid_at_constant_lon
 
-    def constant_latitude_interval(
+    def latitude_interval(
         self,
         lats: tuple[float, float],
         return_face_indices: bool = False,
@@ -317,9 +312,9 @@ class GridSubsetAccessor:
         Examples
         --------
         >>> # Extract grid between 30°S and 30°N latitude
-        >>> cross_section = grid.subset.constant_latitude_interval(lats=(-30.0, 30.0))
+        >>> cross_section = grid.subset.latitude_interval(lats=(-30.0, 30.0))
         >>> # With face indices
-        >>> cross_section, faces = grid.subset.constant_latitude_interval(
+        >>> cross_section, faces = grid.subset.latitude_interval(
         ...     lats=(-30.0, 30.0), return_face_indices=True
         ... )
 
@@ -339,7 +334,7 @@ class GridSubsetAccessor:
         else:
             return grid_between_lats
 
-    def constant_longitude_interval(
+    def longitude_interval(
         self,
         lons: tuple[float, float],
         return_face_indices: bool = False,
@@ -376,9 +371,9 @@ class GridSubsetAccessor:
         Examples
         --------
         >>> # Extract grid between 0° and 45° longitude
-        >>> cross_section = grid.subset.constant_longitude_interval(lons=(0.0, 45.0))
+        >>> cross_section = grid.subset.longitude_interval(lons=(0.0, 45.0))
         >>> # With face indices
-        >>> cross_section, faces = grid.subset.constant_longitude_interval(
+        >>> cross_section, faces = grid.subset.longitude_interval(
         ...     lons=(0.0, 45.0), return_face_indices=True
         ... )
 

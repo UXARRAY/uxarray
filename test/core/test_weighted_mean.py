@@ -119,7 +119,7 @@ def test_weighted_mean_crash_if_node_centered_and_no_weights():
     ERRMSG_ARR = r"weighted_mean\(\) cannot automatically infer weights for node-centered data."
     with pytest.raises(ux.errors.DataCenteringError, match=ERRMSG_ARR):
         arr.weighted_mean()
-    ERRMSG_DS = r"Expected UxDataset\.dims to contain at least 1 grid dimension supported by 'weighted_mean'"
+    ERRMSG_DS = r"Expected UxDataset\.dims to contain at least 1 grid dimension supported by method 'weighted_mean'"
     with pytest.raises(ux.errors.DataCenteringError, match=ERRMSG_DS):
         ds.weighted_mean()
 

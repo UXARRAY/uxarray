@@ -50,8 +50,7 @@ def test_constant_lat_subset_uxds(gridpath, datasetpath):
     da_all_four = uxds['t2m'].subset.constant_latitude(lat=0.0)
     np.testing.assert_array_equal(da_all_four.data, uxds['t2m'].data)
 
-    with pytest.raises(ValueError):
-        uxds['t2m'].subset.constant_latitude(lat=10.0)
+    assert uxds['t2m'].subset.constant_latitude(lat=10.0).size == 0
 
 def test_constant_lon_subset_uxds(gridpath, datasetpath):
     uxds = ux.open_dataset(gridpath("ugrid", "quad-hexagon", "grid.nc"), datasetpath("ugrid", "quad-hexagon", "data.nc"))
@@ -63,8 +62,7 @@ def test_constant_lon_subset_uxds(gridpath, datasetpath):
     da_right_two = uxds['t2m'].subset.constant_longitude(lon=0.2)
     np.testing.assert_array_equal(da_right_two.data, uxds['t2m'].isel(n_face=[1, 3]).data)
 
-    with pytest.raises(ValueError):
-        uxds['t2m'].subset.constant_longitude(lon=10.0)
+    assert uxds['t2m'].subset.constant_longitude(lon=10.0).size == 0
 
 def test_north_pole(gridpath):
     uxgrid = ux.open_grid(gridpath("ugrid", "outCSne30", "outCSne30.ug"))
@@ -169,7 +167,7 @@ def test_const_lat_interval_da(gridpath, datasetpath):
     uxds = ux.open_dataset(gridpath("ugrid", "quad-hexagon", "grid.nc"), datasetpath("ugrid", "quad-hexagon", "data.nc"))
     uxds.uxgrid.normalize_cartesian_coordinates()
 
-    res = uxds['t2m'].subset.constant_latitude_interval(lats=(-10, 10))
+    res = uxds['t2m'].subset.latitude_interval(lats=(-10, 10))
 
     assert len(res) == 4
 
@@ -177,11 +175,11 @@ def test_const_lat_interval_da(gridpath, datasetpath):
 def test_const_lat_interval_grid(gridpath):
     uxgrid = ux.open_grid(gridpath("ugrid", "quad-hexagon", "grid.nc"))
 
-    res = uxgrid.subset.constant_latitude_interval(lats=(-10, 10))
+    res = uxgrid.subset.latitude_interval(lats=(-10, 10))
 
     assert res.n_face == 4
 
-    res, indices = uxgrid.subset.constant_latitude_interval(lats=(-10, 10), return_face_indices=True)
+    res, indices = uxgrid.subset.latitude_interval(lats=(-10, 10), return_face_indices=True)
 
     assert len(indices) == 4
 
@@ -189,7 +187,7 @@ def test_const_lon_interva_da(gridpath, datasetpath):
     uxds = ux.open_dataset(gridpath("ugrid", "quad-hexagon", "grid.nc"), datasetpath("ugrid", "quad-hexagon", "data.nc"))
     uxds.uxgrid.normalize_cartesian_coordinates()
 
-    res = uxds['t2m'].subset.constant_longitude_interval(lons=(-10, 10))
+    res = uxds['t2m'].subset.longitude_interval(lons=(-10, 10))
 
     assert len(res) == 4
 
@@ -197,11 +195,11 @@ def test_const_lon_interva_da(gridpath, datasetpath):
 def test_const_lon_interval_grid(gridpath):
     uxgrid = ux.open_grid(gridpath("ugrid", "quad-hexagon", "grid.nc"))
 
-    res = uxgrid.subset.constant_longitude_interval(lons=(-10, 10))
+    res = uxgrid.subset.longitude_interval(lons=(-10, 10))
 
     assert res.n_face == 4
 
-    res, indices = uxgrid.subset.constant_longitude_interval(lons=(-10, 10), return_face_indices=True)
+    res, indices = uxgrid.subset.longitude_interval(lons=(-10, 10), return_face_indices=True)
 
     assert len(indices) == 4
 
