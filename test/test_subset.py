@@ -234,6 +234,33 @@ def test_da_subset_edge_centered(gridpath, datasetpath, method, kwargs):
     np.testing.assert_array_equal(res.values, uxda.values[edges])
 
 
+def test_subset_longitude_interval_wraparound():
+    """ensure that subset.longitude_interval treats min_lon > max_lon as indicating a wraparound."""
+    # Construct a simple grid with a few standalone triangles with basically the same shape;
+    # the important thing for this example is that they are spread out in longitude.
+    W = 5
+    H = 4
+    bottom_corners = [-100, -50, 0, 50, 100]
+    triangles = [[[x, 0], [x + W, 0], [x + W / 2, H]] for x in bottom_corners]
+    node_lon = [x for tri in triangles for x, y in tri]
+    node_lat = [y for tri in triangles for x, y in tri]
+    conn = [[i * 3, i * 3 + 1, i * 3 + 2] for i in range(len(triangles))]
+    grid = ux.Grid.from_topology(node_lon=node_lon, node_lat=node_lat, face_node_connectivity=conn)
+    # da with values == face index:
+    da = ux.UxDataArray(np.arange(grid.n_face), dims=["n_face"], uxgrid=grid)
+
+    # standard case: min_lon < max_lon, just select faces in that range.
+    assert set(da.subset.longitude_interval((-60, 60)).values) == {1,2,3}
+    assert set(da.subset.longitude_interval((-110, -90)).values) == {0}
+    assert set(da.subset.longitude_interval((-120, 120)).values) == {0,1,2,3,4}
+    assert da.subset.longitude_interval((120, 130)).size == 0
+
+    # wraparound case: min_lon > max_lon, select faces in the union of the two ranges.
+    assert set(da.subset.longitude_interval((60, -60)).values) == {0,4}
+    assert set(da.subset.longitude_interval((-90, -110)).values) == {1,2,3,4}
+    assert da.subset.longitude_interval((120, -120)).size == 0
+
+
 def test_empty_subset(gridpath, datasetpath):
     """ensure that subsetting methods still return a valid UXarray object even if subset is empty.
     (The resulting object should have size=0.)

@@ -303,7 +303,10 @@ class DataSubsetAccessor:
         ----------
         lons : tuple[float, float]
             The longitude interval (min_lon, max_lon) at which to extract the subset,
-            in degrees. Values must be between -180.0 and 180.0
+            in degrees. Values must be between -180.0 and 180.0.
+            If `min_lon <= max_lon`, the interval is [min_lon, max_lon].
+            If `min_lon > max_lon`, the interval crosses the antimeridian
+            and should be interpreted as [min_lon, 180] U [-180, max_lon].
         inverse_indices : list[str] | set[str] | bool, optional
             Controls storage of original grid indices. Options:
             - True: Stores original face indices
