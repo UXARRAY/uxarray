@@ -114,7 +114,8 @@ jobs:
 
       # _partition balances shards by asv's recorded durations; with none it
       # splits by count. Restore-only: the merge job saves the updated tree. A
-      # PR's first run falls back to main's, saved by asv-benchmarking.yml.
+      # PR's first run falls back to main's: asv-durations.yml saves the merged
+      # PR's on each merge (asv-benchmarking.yml too, when enabled).
       - name: Restore recorded durations
         uses: actions/cache/restore@v6
         with:
@@ -141,6 +142,10 @@ jobs:
           asv run --bench just-discover "${GITHUB_SHA}^!"
           # Logs the split so a lopsided one is visible without opening each shard.
           PYTHONPATH=.. python -m benchmarks.helpers._partition --shards "$SHARDS"
+          # Without durations the report still looks balanced, as it weighs
+          # what it doesn't know at the median, so flag it.
+          PYTHONPATH=.. python -m benchmarks.helpers._partition --check-complete \
+            || echo "::warning title=Shards planned without full durations::Benchmarks without a recorded duration weigh the median (1s if none), so the shards may be lopsided. The merge job logs the split real durations give."
           echo "shards=[$(seq -s, 0 $((SHARDS - 1)))]" >> "$GITHUB_OUTPUT"
 
       # The whole tree, not just benchmarks.json, so shards weigh the same durations.
@@ -242,9 +247,21 @@ jobs:
           # Where the time went, and how the next run will split it.
           PYTHONPATH=.. python -m benchmarks.helpers._partition --shards "$SHARDS" || true
 
+      # A cancelled or failed run records some durations or none. Saved, they'd be
+      # the newest cache, shadow the last complete one in setup's prefix restore,
+      # and the next run would split by count: one shard took 12 min, the rest 4.
+      - name: Check the recorded durations are complete
+        id: durations
+        if: always()
+        working-directory: ${{ env.ASV_DIR }}
+        run: |
+          if PYTHONPATH=.. python3 -m benchmarks.helpers._partition --check-complete; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # Keyed per run so setup's prefix restore picks up the newest.
       - name: Save recorded durations for the next run
-        if: always()
+        if: ${{ always() && steps.durations.outputs.complete == 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ env.ASV_DIR }}/results

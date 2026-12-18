@@ -18,6 +18,9 @@ Usage::
     python -m benchmarks.helpers._partition --shards 4
     asv run $(python -m benchmarks.helpers._partition --shards 4 --shard 0)
 
+    # Exit 1 if any discovered benchmark has no recorded duration.
+    python -m benchmarks.helpers._partition --check-complete
+
     # Thread sweep over the whole suite (add ``--bench`` to narrow it).
     for n in 1 2 4 8; do
         asv run $(python -m benchmarks.helpers._partition --shards 1 --shard 0 \
@@ -61,6 +64,35 @@ def load_weights(results_dirs):
                 if len(row) > index and row[index] is not None:
                     samples.setdefault(name, []).append(float(row[index]))
     return {name: statistics.median(values) for name, values in samples.items()}
+
+
+def missing(benchmarks, weights):
+    """The discovered benchmarks without a recorded duration."""
+    return sorted(name for name in benchmarks if name not in weights)
+
+
+def check_complete(results_dirs):
+    """0 if every discovered benchmark has a recorded duration, else 1.
+
+    A cancelled or failed run records some durations or none. CI then doesn't
+    cache its results, which would be the newest cache and shadow a complete
+    one, and warns that the split it plans from them may be lopsided.
+    """
+    try:
+        benchmarks = load_benchmarks(results_dirs[0])
+    except FileNotFoundError:
+        print(f"no benchmarks.json in {results_dirs[0]}")
+        return 1
+    absent = missing(benchmarks, load_weights(results_dirs))
+    if not absent:
+        print(f"all {len(benchmarks)} benchmarks have recorded durations")
+        return 0
+    print(f"{len(absent)} of {len(benchmarks)} benchmarks have no recorded duration:")
+    for name in absent[:10]:
+        print(f"  {name}")
+    if len(absent) > 10:
+        print(f"  ... and {len(absent) - 10} more")
+    return 1
 
 
 def costs(benchmarks, weights):
@@ -156,9 +188,16 @@ def main(argv=None):
         metavar="KEY=VALUE",
         help="Override an env_nobuild variable, e.g. NUMBA_NUM_THREADS=4 (repeatable).",
     )
+    parser.add_argument(
+        "--check-complete",
+        action="store_true",
+        help="Exit 1 unless every discovered benchmark has a recorded duration.",
+    )
     args = parser.parse_args(argv)
 
     results_dirs = args.results or [str(BENCHMARK_DIR / "results")]
+    if args.check_complete:
+        return check_complete(results_dirs)
     benchmarks = load_benchmarks(results_dirs[0])
     weights = load_weights(results_dirs)
     shards = plan(benchmarks, args.shards, weights)
