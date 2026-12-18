@@ -9,8 +9,9 @@ import pytest
 import xarray as xr
 
 import uxarray as ux
-from uxarray.constants import INT_DTYPE
+from uxarray.constants import INT_DTYPE, INT_FILL_VALUE
 from uxarray.errors import GridInvalidError
+from uxarray.grid.connectivity import _collapse_repeated_face_corners
 from uxarray.io._scrip import (
     _dedup_scrip_nodes_dask,
     _dedup_scrip_nodes_eager,
@@ -412,6 +413,119 @@ def test_open_multigrid_mask_active_value_per_grid_override(gridpath):
 
     assert grids["ocn"].n_face == expected_ocn
     assert grids["atm"].n_face == expected_atm
+
+
+_FV = INT_FILL_VALUE
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ([0, 1, 2, 3], [0, 1, 2, 3]),
+        ([4, 5, 6, 6], [4, 5, 6, _FV]),  # trailing repeat, as _encode_scrip writes it
+        ([7, 8, 9, 7], [8, 9, 7, _FV]),  # closed ring: drops the first corner
+        ([1, 1, 2, 3], [1, 2, 3, _FV]),  # repeat at the start
+        ([3, _FV, 4, 5, 5], [3, 4, 5, _FV, _FV]),  # fill mid-row is padding
+        ([1, 2, 1, 3], [1, 2, 1, 3]),  # bowtie: kept as written
+        ([0, 0, 0, 0], [0, 0, 0, 0]),  # fewer than three distinct corners:
+        ([1, 1, 2, 2], [1, 1, 2, 2]),  # degenerate in the file, left visible
+    ],
+    ids=[
+        "quad",
+        "trailing",
+        "closed-ring",
+        "leading",
+        "fill-mid-row",
+        "bowtie",
+        "one-node",
+        "two-nodes",
+    ],
+)
+def test_collapse_repeated_face_corners_without_merge_map(row, expected):
+    """SCRIP pads a short face by repeating a corner; the reader undoes that.
+
+    With no merge map every repeating row is inspected. Only cyclically
+    adjacent repeats collapse, as on the coincident-node merge path, and the
+    input is never modified in place.
+    """
+    face_nodes = np.array([row], dtype=INT_DTYPE)
+    original = face_nodes.copy()
+
+    nt.assert_array_equal(
+        _collapse_repeated_face_corners(face_nodes, raise_on_nonconsecutive=False),
+        [expected],
+    )
+    nt.assert_array_equal(face_nodes, original)
+
+
+@pytest.mark.parametrize("chunks", [None, {"grid_size": 1}])
+def test_read_scrip_collapses_repeated_corners(tmp_path, chunks):
+    """The reader recovers real face sizes from repeated and missing corners,
+    eagerly and lazily across several blocks, and keeps a bowtie as written."""
+    a, b, c, d, e = (0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (20.0, 0.0)
+    nan = (np.nan, np.nan)
+    rings = [
+        [a, b, c, d],  # quad
+        [b, e, c, c],  # triangle, trailing repeat
+        [a, c, d, a],  # triangle, closed ring
+        [b, e, c, nan],  # triangle, missing corner (files from before this fix)
+        [a, b, a, c],  # bowtie
+    ]
+    corners = np.array(rings)
+    path = tmp_path / "repeated_corners.scrip.nc"
+    xr.Dataset(
+        {
+            "grid_corner_lon": (("grid_size", "grid_corners"), corners[..., 0]),
+            "grid_corner_lat": (("grid_size", "grid_corners"), corners[..., 1]),
+            "grid_center_lon": (("grid_size",), np.nanmean(corners[..., 0], axis=1)),
+            "grid_center_lat": (("grid_size",), np.nanmean(corners[..., 1], axis=1)),
+            "grid_imask": (("grid_size",), np.ones(len(rings), dtype="i4")),
+        }
+    ).to_netcdf(path)
+
+    grid = ux.open_grid(path, **({} if chunks is None else {"chunks": chunks}))
+    if chunks is not None:
+        assert grid.face_node_connectivity.chunks is not None
+    conn = np.asarray(grid.face_node_connectivity.values)
+
+    nt.assert_array_equal(grid.n_nodes_per_face.values, [4, 3, 3, 3, 4])
+    # The faces use the five real corners. (The missing corner still dedupes
+    # into a node of its own, unreferenced, as it always has.)
+    assert len(np.unique(conn[conn != INT_FILL_VALUE])) == 5
+    # A leftover -1 would be a valid index that wraps to the last node
+    assert ((conn >= 0) | (conn == INT_FILL_VALUE)).all()
+
+
+@pytest.mark.parametrize(
+    "padded",
+    [[1, 4, 2, _FV], [_FV, 1, 4, 2], [1, _FV, 4, 2]],
+    ids=["trailing-fill", "leading-fill", "fill-mid-row"],
+)
+def test_encode_scrip_padding_keeps_the_face(padded, tmp_path):
+    """A padded triangle is written as the same triangle, wherever its fill sits.
+
+    Its corners are packed to the front and the last one repeated, and the
+    exported center is the one the unpadded triangle gets: counting the repeat
+    would pull it toward that corner.
+    """
+    node_lon = np.array([0.0, 10.0, 10.0, 0.0, 20.0])
+    node_lat = np.array([0.0, 0.0, 10.0, 10.0, 0.0])
+    triangle = ux.Grid.from_topology(node_lon, node_lat, np.array([[1, 4, 2]]))
+    padded = ux.Grid.from_topology(
+        node_lon, node_lat, np.array([padded]), fill_value=INT_FILL_VALUE
+    )
+
+    expected = triangle.to_xarray("scrip")
+    encoded = padded.to_xarray("scrip")
+
+    nt.assert_array_equal(encoded["grid_corner_lon"], [node_lon[[1, 4, 2, 2]]])
+    nt.assert_array_equal(encoded["grid_corner_lat"], [node_lat[[1, 4, 2, 2]]])
+    for name in ("grid_center_lon", "grid_center_lat"):
+        nt.assert_allclose(encoded[name], expected[name], rtol=0, atol=1e-12)
+
+    path = tmp_path / "padded_triangle.scrip.nc"
+    encoded.to_netcdf(path)
+    nt.assert_array_equal(ux.open_grid(path).n_nodes_per_face.values, [3])
 
 
 def test_scrip_load_is_deterministic():

@@ -21,6 +21,7 @@ from uxarray.utils.numba_math import (
     _numba_allfinite3,
     _numba_mul3_scalar,
     _numba_neg3,
+    _numba_upcast3_float64,
 )
 
 # Edge screeners: fast O(n) passes used by Grid.get_edges_at_constant_* to
@@ -420,10 +421,11 @@ def gca_gca_intersection(gca_a_xyz, gca_b_xyz):
             "or len(gca_b[1]) != 3, in gca_gca_intersection(gca_a, gca_b)"
         )
 
-    w0 = gca_a_xyz[0]
-    w1 = gca_a_xyz[1]
-    v0 = gca_b_xyz[0]
-    v1 = gca_b_xyz[1]
+    # Extract the 4 points; upcast to float64 to ensure high-precision math.
+    w0 = _numba_upcast3_float64(gca_a_xyz[0])
+    w1 = _numba_upcast3_float64(gca_a_xyz[1])
+    v0 = _numba_upcast3_float64(gca_b_xyz[0])
+    v1 = _numba_upcast3_float64(gca_b_xyz[1])
 
     point, status, pos, neg = _try_gca_gca_intersection(w0, w1, v0, v1)
 
