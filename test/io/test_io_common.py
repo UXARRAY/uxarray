@@ -72,6 +72,48 @@ def grid_from_format(request, test_data_dir):
     return grid
 
 
+# File suffix to write each format under. Exodus is sniffed by extension.
+FORMAT_SUFFIX = {"ugrid": ".nc", "exodus": ".exo", "scrip": ".nc", "esmf": ".nc"}
+
+
+@pytest.fixture
+def ragged_grid():
+    """A quad and two triangles padded to width 4.
+
+    Every uniform grid pads nothing, so the fill-value paths in the encoders are
+    only reachable with mixed face sizes.
+    """
+    return ux.Grid.from_topology(
+        node_lon=np.array([0.0, 10.0, 10.0, 0.0, 20.0]),
+        node_lat=np.array([0.0, 0.0, 10.0, 10.0, 0.0]),
+        face_node_connectivity=np.array(
+            [[0, 1, 2, 3], [1, 4, 2, INT_FILL_VALUE], [0, 3, 4, INT_FILL_VALUE]]
+        ),
+        fill_value=INT_FILL_VALUE,
+    )
+
+
+def _face_geometry(grid):
+    """Describe each face by its corner coordinates instead of node indices.
+
+    Lets formats that renumber nodes, or that pad a short face by repeating a
+    vertex, be compared against the grid they were written from.
+    """
+    conn = grid.face_node_connectivity.values
+    lon = grid.node_lon.values
+    lat = grid.node_lat.values
+
+    faces = []
+    for row in conn:
+        corners = {
+            (round(float(lon[i]), 6), round(float(lat[i]), 6))
+            for i in row
+            if i != INT_FILL_VALUE
+        }
+        faces.append(tuple(sorted(corners)))
+    return sorted(faces)
+
+
 class TestIOCommon:
     """Common IO tests across all formats. Helps catch format-specific
     regressions early and keep behavior consistent.
@@ -139,3 +181,49 @@ class TestIOCommon:
 
         # Check that face_node_connectivity uses the standardized fill value
         assert grid.face_node_connectivity._FillValue == INT_FILL_VALUE
+
+
+class TestIOWriteRoundTrip:
+    """Write each format back out and read it in again."""
+
+    @pytest.mark.parametrize("fmt", WRITABLE_FORMATS)
+    def test_ragged_grid_round_trip(self, fmt, ragged_grid, tmp_path):
+        """Padding must not come back as a vertex, and a short face must come
+        back short.
+
+        Covers the encoder bugs of #1658 at once: an unguarded index offset, a
+        narrowing cast that truncates the fill value into a small valid index,
+        and padding written as NaN coordinates that dedupe into a phantom node.
+        None of them raises; the mesh just quietly changes. SCRIP, which has no
+        corner fill value, pads by repeating a corner, and the reader has to
+        collapse those repeats.
+        """
+        path = tmp_path / f"round_trip{FORMAT_SUFFIX[fmt]}"
+        ragged_grid.to_xarray(fmt).to_netcdf(path)
+        reloaded = ux.open_grid(path)
+
+        assert reloaded.n_face == ragged_grid.n_face
+        assert reloaded.n_node == ragged_grid.n_node, (
+            f"{fmt}: node count changed, so padding became a vertex"
+        )
+        assert_array_equal(
+            reloaded.n_nodes_per_face.values,
+            ragged_grid.n_nodes_per_face.values,
+            err_msg=f"{fmt}: face sizes not preserved",
+        )
+
+        # Anything that is not the fill value has to be a usable index. A
+        # negative leftover is the dangerous case: it is a valid Python index
+        # that silently wraps to the end of the coordinate array.
+        conn = reloaded.face_node_connectivity.values
+        valid = conn[conn != INT_FILL_VALUE]
+        assert 0 <= valid.min() and valid.max() < reloaded.n_node, (
+            f"{fmt}: node index out of range"
+        )
+
+        # Node renumbering is allowed; changing the shape of a face is not.
+        # With the sizes above this also rules out NaN coordinates and a face
+        # naming the same node twice.
+        assert _face_geometry(reloaded) == _face_geometry(ragged_grid), (
+            f"{fmt}: face geometry changed across a round trip"
+        )

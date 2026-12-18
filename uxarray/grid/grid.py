@@ -41,6 +41,7 @@ from uxarray.grid.connectivity import (
     _spec_guarantees_unique_nodes,
 )
 from uxarray.grid.coordinates import (
+    _is_projected_ds,
     _populate_edge_centroids,
     _populate_face_centerpoints,
     _populate_face_centroids,
@@ -156,8 +157,8 @@ class Grid:
     --------
 
     >>> import uxarray as ux
-    >>> grid_path = "/path/to/grid.nc"
-    >>> data_path = "/path/to/data.nc"
+    >>> grid_path = ux.tutorial.file_path("outCSne30-vortex", "grid")
+    >>> data_path = ux.tutorial.file_path("outCSne30-vortex", "data")
 
     1. Open a grid file with `uxarray.open_grid()`:
 
@@ -167,7 +168,8 @@ class Grid:
     `uxarray.open_dataset()`, then access the ``Grid``.:
 
     >>> uxds = ux.open_dataset(grid_path, data_path)
-    >>> uxds.uxgrid
+    >>> uxds.uxgrid.n_face
+    5400
     """
 
     def __init__(
@@ -196,7 +198,11 @@ class Grid:
         # Internally generated formats known to have unique vertices skip the
         # search. File-backed formats are checked regardless of their usual layout.
         duplicate_node_map = None
-        if merge_coincident_nodes:
+        # The search reads node_lon/node_lat as degrees, so on projected
+        # coordinates it would report nodes that are not coincident.
+        if _is_projected_ds(grid_ds):
+            duplicate_node_map = {}
+        elif merge_coincident_nodes:
             if _spec_guarantees_unique_nodes(source_grid_spec):
                 duplicate_node_map = {}
             else:
@@ -402,8 +408,35 @@ class Grid:
 
         Examples
         --------
+        Write two square polygons to a GeoJSON file and read them back
+
+        >>> import json
+        >>> import os
+        >>> import tempfile
         >>> import uxarray as ux
-        >>> grid = ux.Grid.from_file("path/to/file.shp", backend="geopandas")
+        >>> squares = {
+        ...     "type": "FeatureCollection",
+        ...     "features": [
+        ...         {
+        ...             "type": "Feature",
+        ...             "properties": {},
+        ...             "geometry": {
+        ...                 "type": "Polygon",
+        ...                 "coordinates": [
+        ...                     [[x, 0], [x + 10, 0], [x + 10, 10], [x, 10], [x, 0]]
+        ...                 ],
+        ...             },
+        ...         }
+        ...         for x in (0, 10)
+        ...     ],
+        ... }
+        >>> with tempfile.TemporaryDirectory() as tmp:
+        ...     path = os.path.join(tmp, "squares.geojson")
+        ...     with open(path, "w") as f:
+        ...         json.dump(squares, f)
+        ...     grid = ux.Grid.from_file(path, backend="geopandas")
+        >>> grid.n_face
+        2
 
         Note
         ----
@@ -536,11 +569,14 @@ class Grid:
 
         Examples
         --------
+        >>> import numpy as np
         >>> import uxarray as ux
-        >>> node_lon, node_lat, face_node_connectivity, fill_value = ...
-        >>> uxgrid = ux.Grid.from_ugrid(
-        ...     node_lon, node_lat, face_node_connectivity, fill_value
-        ... )
+        >>> node_lon = np.array([0.0, 1.0, 1.0, 0.0])
+        >>> node_lat = np.array([0.0, 0.0, 1.0, 1.0])
+        >>> face_node_connectivity = np.array([[0, 1, 2], [0, 2, 3]])
+        >>> uxgrid = ux.Grid.from_topology(node_lon, node_lat, face_node_connectivity)
+        >>> uxgrid.n_face
+        2
         """
 
         if dims_dict is None:
@@ -720,28 +756,37 @@ class Grid:
             )
 
     def construct_face_centers(self, method="cartesian average"):
-        """Constructs face centers, this method provides users direct control
-        of the method for constructing the face centers, the default method is
-        "cartesian average", but a more accurate method is "welzl" that is
-        based on the recursive Welzl algorithm. It must be noted that this
-        method can override the parsed/recompute the original parsed face
-        centers.
+        """Constructs face center arrays, saving results directly to the grid.
+
+        This method writes face_lon, face_lat, face_x, face_y, and face_z
+        directly to this grid object, overwriting existing values if present.
+
+        It is usually only necessary if using a non-default method like "welzl";
+        any missing arrays are otherwise automatically constructed
+        upon first access, using the default method ("cartesian average").
+
+        .. warning::
+            Known issues: (1) "welzl" method currently gives the wrong face_x/y/z
+            (but lon and lat are correct), and (2) if face_x/y/z exist,
+            the default ("cartesian average") method reuses them instead of recomputing,
+            and infers face_lon/lat from the re-used values.
+            See: https://github.com/UXARRAY/uxarray/issues/1954.
 
         Parameters
         ----------
         method : str, default="cartesian average"
-            Supported methods are "cartesian average" and "welzl"
+            Method to use for constructing the face centers. Options are:
 
-        Returns
-        -------
-        None
-            This method constructs the face_lon and face_lat attributes for the grid object.
+            - "cartesian average" (default): average Cartesian coordinates of the face's nodes,
+              projecting the result back onto the unit sphere.
+            - "welzl": center of the smallest circle containing all of the face's nodes,
+              via Welzl's algorithm for more accurate face centers.
 
-        Usage
-        -----
+        Examples
+        --------
         >>> import uxarray as ux
-        >>> uxgrid = ux.open_grid("GRID_FILE_NAME")
-        >>> face_lat = uxgrid.construct_face_center(method="welzl")
+        >>> uxgrid = ux.tutorial.open_grid("outCSne30")
+        >>> uxgrid.construct_face_centers(method="welzl")
         """
         if method == "cartesian average":
             _populate_face_centroids(self, repopulate=True)
@@ -819,7 +864,10 @@ class Grid:
 
         Examples
         --------
-        >>> uxgrid["face_node_connectivity"]
+        >>> import uxarray as ux
+        >>> uxgrid = ux.tutorial.open_grid("quad-hexagon")
+        >>> uxgrid["face_node_connectivity"].shape
+        (4, 6)
         """
         return getattr(self, item)
 
@@ -1936,10 +1984,12 @@ class Grid:
         Examples
         --------
         >>> import uxarray as ux
-        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")  # doctest: +SKIP
-        >>> nb = uxds.uxgrid.neighborhood(r=5.0)  # doctest: +SKIP
-        >>> smooth = nb.mean(uxds["psi"])  # doctest: +SKIP
-        >>> p90 = nb.percentile(uxds["psi"], q=90)  # doctest: +SKIP
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
+        >>> nb = uxds.uxgrid.neighborhood(r=5.0)
+        >>> smooth = nb.mean(uxds["psi"])
+        >>> p90 = nb.percentile(uxds["psi"], q=90)
+        >>> smooth.sizes == p90.sizes == uxds["psi"].sizes
+        True
 
         See Also
         --------
@@ -2079,7 +2129,7 @@ class Grid:
         Open a grid from a file path:
 
         >>> import uxarray as ux
-        >>> uxgrid = ux.open_grid("grid_filename.nc")
+        >>> uxgrid = ux.tutorial.open_grid("outCSne30")
 
         Obtain SpatialHash instance:
 
@@ -2113,20 +2163,21 @@ class Grid:
         ----------
         method: str, defaults to "equiangle"
             The method to use for computing skewness. Options are:
-            - "equiangle": computes the equiangular skewness of each face:
-                equiangle_skewness = max((Amax - Areg) / (pi - Areg), (Areg - Amin) / Areg)
-                where Amin, Amax = min, max of the angles at the nodes of the face,
-                and Areg = internal angle at all nodes for a regular polygon with
-                the same number of sides and covering the same area as this face.
-            - (other options not yet implemented)
+
+            - ``"equiangle"``: the equiangular skewness of each face,
+              ``max((Amax - Areg) / (pi - Areg), (Areg - Amin) / Areg)``,
+              where ``Amin`` and ``Amax`` are the smallest and largest angles at the
+              face's nodes, and ``Areg`` is the angle at every node of a regular polygon
+              with the same number of sides and the same area as this face.
+            - Other methods are not implemented yet.
         as_uxarray: bool, defaults to False
-            Whether to return a uxarray.DataArray (if True) or an xarray.DataArray (if False).
-            If True, equivalent to uxarray.DataArray(self.compute_skewness(..., as_uxarray=False), uxgrid=self).
+            Whether to return a ``UxDataArray`` (if True) or an ``xarray.DataArray`` (if False).
+            If True, equivalent to ``UxDataArray(self.compute_skewness(..., as_uxarray=False), uxgrid=self)``.
 
         Returns
         -------
-        skewness : xr.DataArray or uxarray.UxDataArray (if as_uxarray=True)
-            The skewness of each face in the grid.
+        skewness : xr.DataArray or UxDataArray
+            The skewness of each face in the grid (a ``UxDataArray`` if ``as_uxarray=True``).
             Has 'n_face' dimension, with same size as in self.
         """
         if method == "equiangle":
@@ -3120,15 +3171,18 @@ class Grid:
         Examples
         --------
 
+        >>> import uxarray as ux
+        >>> uxgrid = ux.tutorial.open_grid("outCSne30")
+
         Query a single spherical point
 
         >>> face_indices, counts = uxgrid.get_faces_containing_point(points=(0.0, 0.0))
 
         Query a single Cartesian point
 
-         >>> face_indices, counts = uxgrid.get_faces_containing_point(
-         ...     points=[0.0, 0.0, 1.0]
-         ... )
+        >>> face_indices, counts = uxgrid.get_faces_containing_point(
+        ...     points=[0.0, 0.0, 1.0]
+        ... )
 
         Query multiple points at once
 

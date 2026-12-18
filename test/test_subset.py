@@ -200,6 +200,33 @@ def test_da_subset(gridpath, datasetpath):
     assert len(res1) == len(res2) == len(res3) == 4
 
 
+@pytest.mark.parametrize(
+    "method, kwargs",
+    [
+        ("bounding_box", {"lon_bounds": (-0.2, 0.15), "lat_bounds": (-0.3, 0.1)}),
+        ("bounding_circle", {"center_coord": (-0.04, -0.11), "r": 0.1}),
+        ("nearest_neighbor", {"center_coord": (-0.04, -0.11), "k": 1}),
+    ],
+)
+def test_da_subset_edge_centered(gridpath, datasetpath, method, kwargs):
+    """Edge-centered data can be subset before face_edge_connectivity is built.
+    See #1888.
+    """
+    uxds = ux.open_dataset(
+        gridpath("ugrid", "quad-hexagon", "grid.nc"),
+        datasetpath("ugrid", "quad-hexagon", "random-edge-data.nc"),
+    )
+    uxda = uxds["random_data_edge"]
+    assert "face_edge_connectivity" not in uxda.uxgrid._ds
+
+    res = getattr(uxda.subset, method)(**kwargs)
+
+    # each case selects face 0, so the result holds the data on its six edges
+    assert res.uxgrid.n_face == 1
+    edges = np.unique(uxda.uxgrid.face_edge_connectivity.values[0])
+    np.testing.assert_array_equal(res.values, uxda.values[edges])
+
+
 def test_empty_subset(gridpath, datasetpath):
     """ensure that subsetting methods still return a valid UXarray object even if subset is empty.
     (The resulting object should have size=0.)
@@ -215,6 +242,20 @@ def test_empty_subset(gridpath, datasetpath):
     assert res.size == 0
     # should still have all the same dim names even if resulting subset is empty:
     assert set(res.dims) == set(arr.dims)
+
+
+@pytest.mark.parametrize("sel", [{"meshLayers": 0, "time": 0}, {"time": 0}, {}])
+def test_empty_subset_lazy_load(gridpath, datasetpath, sel):
+    """Empty subsets of lazily loaded data keep their shape when loaded (#1558)."""
+    uxds = ux.open_dataset(gridpath("ugrid", "geoflow-small", "grid.nc"),
+                           datasetpath("ugrid", "geoflow-small", "v1.nc"))
+    arr = uxds['v1'].isel(**sel)
+    res = arr.subset.bounding_box(lon_bounds=(-1000, -999), lat_bounds=(-1, 1))
+    shape, dims = res.shape, res.dims
+    assert res.size == 0
+    assert res.values.shape == shape
+    assert res.load().shape == shape
+    assert res.dims == dims
 
 
 def test_remap_kernel_selection():
