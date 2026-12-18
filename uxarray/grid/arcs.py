@@ -13,6 +13,7 @@ from uxarray.utils.numba_math import (
     _numba_mul3_scalar,
     _numba_norm3,
     _numba_sub3,
+    _numba_upcast3_float64,
 )
 
 # Magnitude below which orient3d_on_sphere classifies a result as zero. For
@@ -58,6 +59,11 @@ def point_within_gca(pt_xyz, gca_a_xyz, gca_b_xyz):
     - It assumes the input represents the smaller arc of the Great Circle.
     - The `_angle_of_2_vectors` function is used for calculations.
     """
+    # upcast to float64 to ensure high-precision math.
+    pt_xyz = _numba_upcast3_float64(pt_xyz)
+    gca_a_xyz = _numba_upcast3_float64(gca_a_xyz)
+    gca_b_xyz = _numba_upcast3_float64(gca_b_xyz)
+
     # 1. Check if the input GCA spans exactly 180 degrees
     angle_ab = _angle_of_2_vectors(gca_a_xyz, gca_b_xyz)
     if np.isclose(angle_ab, np.pi, rtol=0.0, atol=MACHINE_EPSILON):
@@ -201,9 +207,9 @@ def extreme_gca_latitude(gca_cart, gca_lonlat, extreme_type):
         raise ValueError("Invalid extreme_type. Expected 'max' or 'min'.")
         # (numba complains about f-strings, so don't put `extreme_type` value in message.)
 
-    # Extract the two points
-    n1 = gca_cart[0]
-    n2 = gca_cart[1]
+    # Extract the two points; upcast to float64 to ensure high-precision math.
+    n1 = _numba_upcast3_float64(gca_cart[0])
+    n2 = _numba_upcast3_float64(gca_cart[1])
 
     # Compute dot product
     dot_n1_n2 = _numba_dot3(n1, n2)
