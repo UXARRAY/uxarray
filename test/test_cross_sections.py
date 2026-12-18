@@ -50,8 +50,7 @@ def test_constant_lat_subset_uxds(gridpath, datasetpath):
     da_all_four = uxds['t2m'].subset.constant_latitude(lat=0.0)
     np.testing.assert_array_equal(da_all_four.data, uxds['t2m'].data)
 
-    with pytest.raises(ValueError):
-        uxds['t2m'].subset.constant_latitude(lat=10.0)
+    assert uxds['t2m'].subset.constant_latitude(lat=10.0).size == 0
 
 def test_constant_lon_subset_uxds(gridpath, datasetpath):
     uxds = ux.open_dataset(gridpath("ugrid", "quad-hexagon", "grid.nc"), datasetpath("ugrid", "quad-hexagon", "data.nc"))
@@ -63,8 +62,7 @@ def test_constant_lon_subset_uxds(gridpath, datasetpath):
     da_right_two = uxds['t2m'].subset.constant_longitude(lon=0.2)
     np.testing.assert_array_equal(da_right_two.data, uxds['t2m'].isel(n_face=[1, 3]).data)
 
-    with pytest.raises(ValueError):
-        uxds['t2m'].subset.constant_longitude(lon=10.0)
+    assert uxds['t2m'].subset.constant_longitude(lon=10.0).size == 0
 
 def test_north_pole(gridpath):
     uxgrid = ux.open_grid(gridpath("ugrid", "outCSne30", "outCSne30.ug"))

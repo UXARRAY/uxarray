@@ -22,6 +22,12 @@ def test_repr(gridpath, datasetpath):
     assert "bounding_circle" in da_repr
     assert "nearest_neighbor" in da_repr
 
+    # dataset repr
+    ds_repr = uxds.subset.__repr__()
+    assert "bounding_box" in ds_repr
+    assert "bounding_circle" in ds_repr
+    assert "nearest_neighbor" in ds_repr
+
 
 def test_grid_face_isel(gridpath):
     GRID_PATHS = [
@@ -241,6 +247,11 @@ def test_empty_subset(gridpath, datasetpath):
     assert isinstance(res, ux.UxDataArray)
     assert res.size == 0
     # should still have all the same dim names even if resulting subset is empty:
+    assert set(res.dims) == set(arr.dims)
+    # spot check constant_longitude behaves the same way:
+    res = arr.subset.constant_longitude(lon=definitely_out_of_bounds[0])
+    assert isinstance(res, ux.UxDataArray)
+    assert res.size == 0
     assert set(res.dims) == set(arr.dims)
 
 

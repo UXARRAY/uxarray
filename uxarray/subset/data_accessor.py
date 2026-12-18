@@ -202,13 +202,7 @@ class DataSubsetAccessor:
 
         faces = self.ux_obj.uxgrid.get_faces_at_constant_latitude(lat)
 
-        if len(faces) == 0:
-            raise ValueError(
-                f"No faces found that intersect a line of constant latitude at {lat} degrees."
-            )
-
         da = self.ux_obj.isel(n_face=faces, inverse_indices=inverse_indices)
-
         da = da.assign_attrs({"cross_section": True, "constant_latitude": lat})
 
         return da
@@ -241,8 +235,6 @@ class DataSubsetAccessor:
         ------
         DataCenteringError (subclass of ValueError)
             If the data variable is not face-centered.
-        ValueError
-            If no intersections are found at the specified longitude.
 
         Examples
         --------
@@ -255,13 +247,7 @@ class DataSubsetAccessor:
             lon,
         )
 
-        if len(faces) == 0:
-            raise ValueError(
-                f"No faces found that intersect a line of constant longitude at {lon} degrees."
-            )
-
         da = self.ux_obj.isel(n_face=faces, inverse_indices=inverse_indices)
-
         da = da.assign_attrs({"cross_section": True, "constant_longitude": lon})
 
         return da
