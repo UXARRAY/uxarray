@@ -26,7 +26,7 @@ requires-python = ">=3.12"  # geoviews>=1.16.0 requires python >=3.12.
 dependencies = [
   "antimeridian>=0.3.0",  # fix_polygon(fix_winding=...) is new in 0.3.0.
   "dask[dataframe]>=2024.12.0",  # older dd.from_dask_array() fails on empty arrays (empty SCRIP grids).
-  "netcdf4>=1.7.0",  # older releases are built against numpy 1 and fail to import under numpy 2.
+  "netcdf4>=1.7.2",  # 1.7.1 randomly fails to read NETCDF3 files (Unidata/netcdf4-python#1355).
   "numba>=0.63",  # 0.63 is the first release supporting Python 3.14 (3.10 <= py < 3.15). See #1561.
   "numpy>=2.0",  # np.asin() is new in 2.0.
   "pandas>=2.2.2",  # older releases without a numpy<2 cap fail to import under numpy 2.
