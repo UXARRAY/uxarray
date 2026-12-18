@@ -105,11 +105,6 @@ class GridSubsetAccessor:
 
         ind = tree.query_radius(coords, r)
 
-        if len(ind) == 0:
-            raise ValueError(
-                f"No elements founding within the bounding circle with radius {r} when querying {element}"
-            )
-
         return self._index_grid(ind, element, inverse_indices)
 
     def nearest_neighbor(

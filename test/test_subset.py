@@ -1,5 +1,6 @@
 import dask.array as da
 import numpy as np
+import xarray as xr
 import uxarray as ux
 import uxarray.grid.slice as slice_module
 from uxarray.grid.slice import _remap_dense, _remap_kernel, _remap_searchsorted
@@ -253,6 +254,11 @@ def test_empty_subset(gridpath, datasetpath):
     assert isinstance(res, ux.UxDataArray)
     assert res.size == 0
     assert set(res.dims) == set(arr.dims)
+    # spot check bounding_circle behaves the same way:
+    res = arr.subset.bounding_circle(center_coord=(definitely_out_of_bounds[0], 0), r=2.0)
+    assert isinstance(res, ux.UxDataArray)
+    assert res.size == 0
+    assert set(res.dims) == set(arr.dims)
 
 
 @pytest.mark.parametrize("sel", [{"meshLayers": 0, "time": 0}, {"time": 0}, {}])
@@ -267,6 +273,60 @@ def test_empty_subset_lazy_load(gridpath, datasetpath, sel):
     assert res.values.shape == shape
     assert res.load().shape == shape
     assert res.dims == dims
+
+
+_SUBSET_METHOD_KWARGS_EXAMPLES = [
+    ("bounding_box", {"lon_bounds": (-50, 20), "lat_bounds": (-30, 10)}),
+    ("bounding_circle", {"center_coord": (-40, -10), "r": 10}),
+    ("nearest_neighbor", {"center_coord": (-40, -10), "k": 4}),
+    ("constant_latitude", {"lat": -10}),
+    ("constant_longitude", {"lon": -40}),
+    ("latitude_interval", {"lats": (-30, 10)}),
+    ("longitude_interval", {"lons": (-50, 20)}),
+]
+
+
+@pytest.mark.parametrize("method, kwargs", _SUBSET_METHOD_KWARGS_EXAMPLES)
+def test_ds_subset_matches_da(method, kwargs):
+    """ensure UxDataset subset gives same answers as repeatedly calling UxDataArray subset."""
+    # construct example dataset with multiple variables, dims, and a bonus coord.
+    ds0 = ux.tutorial.open_dataset('outCSne30-timeseries')
+    psi = ds0['psi']
+    ds = ux.UxDataset({
+        'psi_t': psi,
+        'psi_0': psi.isel(time=0),
+        'nongrid_var': psi.to_xarray().isel(n_face=0),
+    }, uxgrid=ds0.uxgrid)
+    ds = ds.assign_coords({'bonus_coord': xr.DataArray(['a', 'b'], dims=['bonus_dim'])})
+    # apply method to full dataset, compare to expected UxDataArray results
+    result = getattr(ds.subset, method)(**kwargs)
+    assert result['nongrid_var'].equals(ds['nongrid_var'])
+    assert result['bonus_coord'].equals(ds['bonus_coord'])
+    assert result['psi_t'].equals(getattr(ds['psi_t'].subset, method)(**kwargs))
+    assert result['psi_0'].equals(getattr(ds['psi_0'].subset, method)(**kwargs))
+
+
+@pytest.mark.parametrize("method, kwargs", _SUBSET_METHOD_KWARGS_EXAMPLES)
+def test_ds_subset_non_face_centered(method, kwargs):
+    """ensure subset behaves as expected when data isn't all face-centered."""
+    ds_face = ux.tutorial.open_dataset('quad-hexagon-random-face')
+    ds_node = ux.tutorial.open_dataset('quad-hexagon-random-node')
+    ds_edge = ux.tutorial.open_dataset('quad-hexagon-random-edge')
+    assert ds_face.uxgrid == ds_node.uxgrid == ds_edge.uxgrid
+    grid = ds_face.uxgrid
+    ds_face_node = ux.UxDataset({**ds_face, **ds_node}, uxgrid=grid)
+    ds_face_edge = ux.UxDataset({**ds_face, **ds_edge}, uxgrid=grid)
+    ds_node_edge = ux.UxDataset({**ds_node, **ds_edge}, uxgrid=grid)
+    ds_all = ux.UxDataset({**ds_face, **ds_node, **ds_edge}, uxgrid=grid)
+    # some methods should crash when any non-face-centered data is present.
+    for ds in [ds_node, ds_edge, ds_face_node, ds_face_edge, ds_node_edge, ds_all]:
+        if method in ["constant_latitude", "constant_longitude"]:
+            with pytest.raises(ux.errors.DataCenteringError):
+                result = getattr(ds.subset, method)(**kwargs)
+        else:
+            result = getattr(ds.subset, method)(**kwargs)
+            for var in ds.data_vars:
+                assert result[var].equals(getattr(ds[var].subset, method)(**kwargs))
 
 
 def test_remap_kernel_selection():
