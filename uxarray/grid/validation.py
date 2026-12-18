@@ -1,7 +1,6 @@
 from warnings import warn
 
 import numpy as np
-import polars as pl
 
 from uxarray.constants import ERROR_TOLERANCE, INT_DTYPE
 from uxarray.grid.coordinates import _lonlat_rad_to_xyz
@@ -16,6 +15,7 @@ def _check_connectivity(grid):
     the duplicate coordinates themselves are left in place (see
     ``_find_duplicate_nodes``).
     """
+    import polars as pl
 
     # Convert face_node_connectivity to a Polars Series and get unique values
     nodes_in_conn = pl.Series(grid.face_node_connectivity.values.flatten()).unique()
@@ -39,6 +39,7 @@ def _check_connectivity(grid):
 
 def _check_duplicate_nodes(grid):
     """Check if there are duplicate nodes in the mesh."""
+    import polars as pl
 
     # Convert grid to Polars DataFrame
     df = pl.DataFrame({"lon": grid.node_lon.values, "lat": grid.node_lat.values})
