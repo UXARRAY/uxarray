@@ -4,6 +4,7 @@ import pytest
 import xarray as xr
 import numpy as np
 from uxarray.constants import ERROR_TOLERANCE, INT_FILL_VALUE
+from uxarray.errors import GridInvalidError
 
 
 def test_read_esmf(gridpath):
@@ -96,6 +97,92 @@ def test_read_esmf_padding_independent_of_cf_decoding(
     # "n_nodes_per_face" is still the declared count, so a miscount survives here
     np.testing.assert_array_equal(uxgrid.n_nodes_per_face.values, num_element_conn)
     assert uxgrid.n_node == 5
+
+def test_read_esmf_1d_element_conn(gridpath, tmp_path):
+    """A 1D `elementConn` sized by `connectionCount` reads the same as the 2D form."""
+    path_2d = gridpath("esmf", "ne30", "ne30pg3.grid.nc")
+    with xr.open_dataset(path_2d) as ds_2d:
+        grid_2d = ux.open_grid(ds_2d)
+
+        # mix in a triangle so the ragged layout is exercised
+        conn = ds_2d["elementConn"].values.copy()
+        counts = ds_2d["numElementConn"].values.copy()
+        conn[0, 3] = -1
+        counts[0] = 3
+        mask = np.arange(conn.shape[1]) < counts[:, np.newaxis]
+
+        ds_1d = ds_2d.drop_vars(["elementConn", "numElementConn"])
+        ds_1d["numElementConn"] = xr.DataArray(counts, dims="elementCount")
+        ds_1d["elementConn"] = xr.DataArray(
+            conn[mask], dims="connectionCount", attrs={"start_index": 1}
+        )
+
+    path_1d = tmp_path / "esmf_1d.nc"
+    ds_1d.to_netcdf(path_1d)
+    grid_1d = ux.open_grid(path_1d)
+
+    expected = grid_2d.face_node_connectivity.values.copy()
+    expected[0, 3] = INT_FILL_VALUE
+    assert "maxNodePElement" not in ds_1d.dims
+    np.testing.assert_array_equal(grid_1d.face_node_connectivity.values, expected)
+    np.testing.assert_array_equal(grid_1d.n_nodes_per_face.values, counts)
+    np.testing.assert_array_equal(grid_1d.node_lon.values, grid_2d.node_lon.values)
+
+def _write_esmf_1d(path, element_conn, num_element_conn, **conn_attrs):
+    node = np.array([[0, 0], [10, 0], [10, 10], [0, 10], [20, 0], [30, 0], [25, 10]], float)
+    xr.Dataset({
+        "nodeCoords": (("nodeCount", "coordDim"), node, {"units": "degrees"}),
+        "elementConn": ("connectionCount", np.array(element_conn, "i4"), conn_attrs),
+        "numElementConn": ("elementCount", np.array(num_element_conn, "i4")),
+    }).to_netcdf(path)
+    return path
+
+
+def test_read_esmf_float_start_index(tmp_path):
+    """A double `start_index` (e.g. `0.`) still gives integer connectivity."""
+    path = _write_esmf_1d(tmp_path / "f.nc", [0, 1, 2, 3, 4, 5, 6], [4, 3], start_index=0.0)
+    uxgrid = ux.open_grid(path)
+    assert uxgrid.face_node_connectivity.dtype.kind == "i"
+    np.testing.assert_array_equal(
+        uxgrid.face_node_connectivity.values,
+        [[0, 1, 2, 3], [4, 5, 6, INT_FILL_VALUE]],
+    )
+
+
+def test_read_esmf_polygon_break_raises(tmp_path):
+    """A multi-polygon element must not be read as indices counted from the end."""
+    path = _write_esmf_1d(
+        tmp_path / "b.nc", [0, 1, 2, 3, 4, 5, -8, 4, 5, 6], [4, 6],
+        start_index=0, polygon_break_value=-8,
+    )
+    with pytest.raises(NotImplementedError, match="polygon_break_value"):
+        ux.open_grid(path)
+
+def test_read_esmf_polygon_break_in_padding_is_ignored(tmp_path):
+    """A break value that only appears as padding is not a multi-polygon element."""
+    node = np.array([[0, 0], [10, 0], [10, 10], [0, 10], [20, 0], [30, 0], [25, 10]], float)
+    conn = np.array([[1, 2, 3, 4], [5, 6, 7, -1]], "i4")
+    path = tmp_path / "pad.nc"
+    xr.Dataset({
+        "nodeCoords": (("nodeCount", "coordDim"), node, {"units": "degrees"}),
+        "elementConn": (("elementCount", "maxNodePElement"), conn,
+                        {"start_index": 1, "polygon_break_value": -1}),
+        "numElementConn": ("elementCount", np.array([4, 3], "i4")),
+    }).to_netcdf(path)
+    np.testing.assert_array_equal(
+        ux.open_grid(path).face_node_connectivity.values,
+        [[0, 1, 2, 3], [4, 5, 6, INT_FILL_VALUE]],
+    )
+
+
+@pytest.mark.parametrize("bad", [-2, 7])
+def test_read_esmf_out_of_range_index_raises(tmp_path, bad):
+    """Indices outside the node range are rejected instead of wrapping around."""
+    path = _write_esmf_1d(
+        tmp_path / "r.nc", [0, 1, 2, 3, 4, 5, bad], [4, 3], start_index=0
+    )
+    with pytest.raises(GridInvalidError, match="outside"):
+        ux.open_grid(path)
 
 def test_esmf_round_trip_consistency(gridpath):
     """Test round-trip serialization of grid objects through ESMF xarray format.
