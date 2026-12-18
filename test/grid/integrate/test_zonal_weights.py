@@ -74,12 +74,20 @@ def test_get_zonal_faces_weight_at_constLat_equator():
 
     nt.assert_array_almost_equal(weights, expected_weights, decimal=3)
 
-    # A error will be raise if we don't set is_latlonface=True since the face_2 will be concave if
-    # It's edges are all GCA
-    with pytest.raises(ValueError):
+    # face_1 lies entirely south of the equator, so a latitude of 20 degrees north
+    # does not cross it and it is not a valid candidate face
+    with pytest.raises(ValueError, match="Found 0 intersections"):
         _zonal_face_weights_robust(np.array([
             face_0_edge_nodes, face_1_edge_nodes, face_2_edge_nodes
-        ]), np.deg2rad(20), latlon_bounds)
+        ]), np.sin(np.deg2rad(20)), latlon_bounds[:3])
+
+
+@pytest.mark.parametrize("latitude_cart", [0.5, 1.0, -1.0])
+def test_zonal_face_weights_robust_no_candidate_faces(latitude_cart):
+    weights = _zonal_face_weights_robust(
+        np.empty((0, 4, 2, 3)), latitude_cart, np.empty((0, 2, 2))
+    )
+    assert weights.shape == (0,)
 
 
 def test_get_zonal_faces_weight_at_constLat_regular():
@@ -224,161 +232,6 @@ def test_get_zonal_faces_weight_at_constLat_on_pole_faces():
     nt.assert_array_equal(weights, expected_weights)
 
 
-def test_get_zonal_faces_weight_at_constLat_on_pole_one_face():
-    # The face is touching the pole, so the weight should be 1.0 since there's only 1 face
-    face_edges_cart = np.array([[
-        [[-5.22644277e-02, -5.22644277e-02, -9.97264689e-01],
-         [-5.23359562e-02, -6.40930613e-18, -9.98629535e-01]],
-        [[-5.23359562e-02, -6.40930613e-18, -9.98629535e-01],
-         [6.12323400e-17, 0.00000000e+00, -1.00000000e+00]],
-        [[6.12323400e-17, 0.00000000e+00, -1.00000000e+00],
-         [3.20465306e-18, -5.23359562e-02, -9.98629535e-01]],
-        [[3.20465306e-18, -5.23359562e-02, -9.98629535e-01],
-         [-5.22644277e-02, -5.22644277e-02, -9.97264689e-01]]
-    ]])
-
-    # Corrected face_bounds
-    face_bounds = np.array([
-        [-1.57079633, -1.4968158],
-        [3.14159265, 0.]
-    ])
-    constLat_cart = -1
-
-    weights = _zonal_face_weights(face_edges_cart,
-                                  np.array([face_bounds]),
-                                  np.array([4]),
-                                  z=constLat_cart)
-
-    expected_weights = np.array([1.0])
-
-    nt.assert_array_equal(weights, expected_weights)
-
-
-def test_get_zonal_faces_weight_at_constLat_on_pole_faces():
-    # There will be 4 faces touching the pole, so the weight should be 0.25 for each face
-    face_edges_cart = np.array([
-        [
-            [[5.22644277e-02, -5.22644277e-02, 9.97264689e-01], [5.23359562e-02, 0.00000000e+00, 9.98629535e-01]],
-            [[5.23359562e-02, 0.00000000e+00, 9.98629535e-01], [6.12323400e-17, 0.00000000e+00, 1.00000000e+00]],
-            [[6.12323400e-17, 0.00000000e+00, 1.00000000e+00], [3.20465306e-18, -5.23359562e-02, 9.98629535e-01]],
-            [[3.20465306e-18, -5.23359562e-02, 9.98629535e-01], [5.22644277e-02, -5.22644277e-02, 9.97264689e-01]]
-        ],
-        [
-            [[3.20465306e-18, -5.23359562e-02, 9.98629535e-01], [6.12323400e-17, 0.00000000e+00, 1.00000000e+00]],
-            [[6.12323400e-17, 0.00000000e+00, 1.00000000e+00], [-5.23359562e-02, 0.00000000e+00, 9.98629535e-01]],
-            [[-5.23359562e-02, 0.00000000e+00, 9.98629535e-01], [-5.22644277e-02, -5.22644277e-02, 9.97264689e-01]],
-            [[-5.22644277e-02, -5.22644277e-02, 9.97264689e-01], [3.20465306e-18, -5.23359562e-02, 9.98629535e-01]]
-        ],
-        [
-            [[-5.22644277e-02, -5.22644277e-02, 9.97264689e-01], [-5.23359562e-02, 0.00000000e+00, 9.98629535e-01]],
-            [[-5.23359562e-02, 0.00000000e+00, 9.98629535e-01], [6.12323400e-17, 0.00000000e+00, 1.00000000e+00]],
-            [[6.12323400e-17, 0.00000000e+00, 1.00000000e+00], [3.20465306e-18, 5.23359562e-02, 9.98629535e-01]],
-            [[3.20465306e-18, 5.23359562e-02, 9.98629535e-01], [-5.22644277e-02, -5.22644277e-02, 9.97264689e-01]]
-        ],
-        [
-            [[3.20465306e-18, 5.23359562e-02, 9.98629535e-01], [6.12323400e-17, 0.00000000e+00, 1.00000000e+00]],
-            [[6.12323400e-17, 0.00000000e+00, 1.00000000e+00], [5.23359562e-02, 0.00000000e+00, 9.98629535e-01]],
-            [[5.23359562e-02, 0.00000000e+00, 9.98629535e-01], [5.22644277e-02, 5.22644277e-02, 9.97264689e-01]],
-            [[5.22644277e-02, 5.22644277e-02, 9.97264689e-01], [3.20465306e-18, 5.23359562e-02, 9.98629535e-01]]
-        ]
-    ])
-
-    constLat_cart = 1
-
-    weights = _zonal_face_weights(face_edges_cart,
-                                  np.array([[[1.4968158, 1.57079633],
-                                           [3.14159265, 0.]],
-                                          [[1.4968158, 1.57079633],
-                                           [4.71238898, 3.14159265]],
-                                          [[1.4968158, 1.57079633],
-                                           [0., 3.14159265]],
-                                          [[1.4968158, 1.57079633],
-                                           [1.57079633, 4.71238898]]]),
-                                  np.array([4, 4, 4, 4]),
-                                  z=constLat_cart)
-
-    expected_weights = np.array([0.25, 0.25, 0.25, 0.25])
-
-    nt.assert_array_equal(weights, expected_weights)
-
-
-def test_get_zonal_faces_weight_at_constLat_on_pole_one_face():
-    # The face is touching the pole, so the weight should be 1.0 since there's only 1 face
-    face_edges_cart = np.array([[
-        [[-5.22644277e-02, -5.22644277e-02, -9.97264689e-01],
-         [-5.23359562e-02, -6.40930613e-18, -9.98629535e-01]],
-        [[-5.23359562e-02, -6.40930613e-18, -9.98629535e-01],
-         [6.12323400e-17, 0.00000000e+00, -1.00000000e+00]],
-        [[6.12323400e-17, 0.00000000e+00, -1.00000000e+00],
-         [3.20465306e-18, -5.23359562e-02, -9.98629535e-01]],
-        [[3.20465306e-18, -5.23359562e-02, -9.98629535e-01],
-         [-5.22644277e-02, -5.22644277e-02, -9.97264689e-01]]
-    ]])
-
-    face_bounds = np.array([
-        [-1.57079633, -1.4968158],
-        [3.14159265, 0.]
-    ])
-    constLat_cart = -1
-
-    weights = _zonal_face_weights(face_edges_cart,
-                                  np.array([face_bounds]),
-                                  np.array([4]),
-                                  z=constLat_cart)
-
-    expected_weights = np.array([1.0])
-
-    nt.assert_array_equal(weights, expected_weights)
-
-
-def test_get_zonal_faces_weight_at_constLat_on_pole_faces():
-    # There will be 4 faces touching the pole, so the weight should be 0.25 for each face
-    face_edges_cart = np.array([
-        [
-            [[5.22644277e-02, -5.22644277e-02, 9.97264689e-01], [5.23359562e-02, 0.00000000e+00, 9.98629535e-01]],
-            [[5.23359562e-02, 0.00000000e+00, 9.98629535e-01], [6.12323400e-17, 0.00000000e+00, 1.00000000e+00]],
-            [[6.12323400e-17, 0.00000000e+00, 1.00000000e+00], [3.20465306e-18, -5.23359562e-02, 9.98629535e-01]],
-            [[3.20465306e-18, -5.23359562e-02, 9.98629535e-01], [5.22644277e-02, -5.22644277e-02, 9.97264689e-01]]
-        ],
-        [
-            [[3.20465306e-18, -5.23359562e-02, 9.98629535e-01], [6.12323400e-17, 0.00000000e+00, 1.00000000e+00]],
-            [[6.12323400e-17, 0.00000000e+00, 1.00000000e+00], [-5.23359562e-02, 0.00000000e+00, 9.98629535e-01]],
-            [[-5.23359562e-02, 0.00000000e+00, 9.98629535e-01], [-5.22644277e-02, -5.22644277e-02, 9.97264689e-01]],
-            [[-5.22644277e-02, -5.22644277e-02, 9.97264689e-01], [3.20465306e-18, -5.23359562e-02, 9.98629535e-01]]
-        ],
-        [
-            [[-5.22644277e-02, -5.22644277e-02, 9.97264689e-01], [-5.23359562e-02, 0.00000000e+00, 9.98629535e-01]],
-            [[-5.23359562e-02, 0.00000000e+00, 9.98629535e-01], [6.12323400e-17, 0.00000000e+00, 1.00000000e+00]],
-            [[6.12323400e-17, 0.00000000e+00, 1.00000000e+00], [3.20465306e-18, 5.23359562e-02, 9.98629535e-01]],
-            [[3.20465306e-18, 5.23359562e-02, 9.98629535e-01], [-5.22644277e-02, -5.22644277e-02, 9.97264689e-01]]
-        ],
-        [
-            [[3.20465306e-18, 5.23359562e-02, 9.98629535e-01], [6.12323400e-17, 0.00000000e+00, 1.00000000e+00]],
-            [[6.12323400e-17, 0.00000000e+00, 1.00000000e+00], [5.23359562e-02, 0.00000000e+00, 9.98629535e-01]],
-            [[5.23359562e-02, 0.00000000e+00, 9.98629535e-01], [5.22644277e-02, 5.22644277e-02, 9.97264689e-01]],
-            [[5.22644277e-02, 5.22644277e-02, 9.97264689e-01], [3.20465306e-18, 5.23359562e-02, 9.98629535e-01]]
-        ]
-    ])
-
-    constLat_cart = 1
-
-    weights = _zonal_face_weights(face_edges_cart,
-                                  np.array([[[1.4968158, 1.57079633],
-                                           [3.14159265, 0.]],
-                                          [[1.4968158, 1.57079633],
-                                           [4.71238898, 3.14159265]],
-                                          [[1.4968158, 1.57079633],
-                                           [0., 3.14159265]],
-                                          [[1.4968158, 1.57079633],
-                                           [1.57079633, 4.71238898]]]),
-                                  np.array([4, 4, 4, 4]),
-                                  z=constLat_cart)
-
-    expected_weights = np.array([0.25, 0.25, 0.25, 0.25])
-
-    nt.assert_array_equal(weights, expected_weights)
-
-
 def test_get_zonal_faces_weight_at_constLat_latlonface():
     face_0 = [[np.deg2rad(350), np.deg2rad(40)], [np.deg2rad(350), np.deg2rad(20)],
               [np.deg2rad(10), np.deg2rad(20)], [np.deg2rad(10), np.deg2rad(40)]]
@@ -427,7 +280,7 @@ def test_get_zonal_faces_weight_at_constLat_latlonface():
         face_0_edge_nodes, face_1_edge_nodes, face_2_edge_nodes
     ]), np.sin(np.deg2rad(20)), latlon_bounds, is_latlonface=True)
 
-    nt.assert_array_almost_equal(weight_df, expected_weight_df, decimal=3)
+    nt.assert_array_almost_equal(weight_df, expected_weight_df["weight"], decimal=3)
 
 
 def test_compare_zonal_weights(gridpath):
@@ -468,6 +321,6 @@ def test_compare_zonal_weights(gridpath):
 
             existing_weights = _zonal_face_weights_robust(
                 face_edge_nodes_xyz_candidate, z, bounds_candidate
-            )["weight"].to_numpy()
+            )
 
             nt.assert_allclose(new_weights, existing_weights, atol=ERROR_TOLERANCE)
