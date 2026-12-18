@@ -1,14 +1,15 @@
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from uxarray.errors import DataCenteringError
+
 if TYPE_CHECKING:
     from uxarray.core.dataarray import UxDataArray
     from uxarray.core.dataset import UxDataset
-
-from uxarray.errors import DataCenteringError
 
 
 class DataSubsetAccessor:
@@ -28,8 +29,8 @@ class DataSubsetAccessor:
         methods_heading += "  * bounding_box(lon_bounds, lat_bounds)\n"
         methods_heading += "  * constant_latitude(lat, lon_range)\n"
         methods_heading += "  * constant_longitude(lon, lat_range)\n"
-        methods_heading += "  * constant_latitude_interval(lats)\n"
-        methods_heading += "  * constant_longitude_interval(lons)\n"
+        methods_heading += "  * latitude_interval(lats)\n"
+        methods_heading += "  * longitude_interval(lons)\n"
 
         return prefix + methods_heading
 
@@ -265,7 +266,7 @@ class DataSubsetAccessor:
 
         return da
 
-    def constant_latitude_interval(
+    def latitude_interval(
         self,
         lats: tuple[float, float],
         inverse_indices: list[str] | set[str] | bool = False,
@@ -298,13 +299,13 @@ class DataSubsetAccessor:
         Examples
         --------
         >>> # Extract data between 30°S and 30°N latitude
-        >>> cross_section = uxda.subset.constant_latitude_interval(lats=(-30.0, 30.0))
+        >>> cross_section = uxda.subset.latitude_interval(lats=(-30.0, 30.0))
         """
         faces = self.ux_obj.uxgrid.get_faces_between_latitudes(lats)
 
         return self.ux_obj.isel(n_face=faces, inverse_indices=inverse_indices)
 
-    def constant_longitude_interval(
+    def longitude_interval(
         self,
         lons: tuple[float, float],
         inverse_indices: list[str] | set[str] | bool = False,
@@ -337,8 +338,34 @@ class DataSubsetAccessor:
         Examples
         --------
         >>> # Extract data between 0° and 45° longitude
-        >>> cross_section = uxda.subset.constant_longitude_interval(lons=(0.0, 45.0))
+        >>> cross_section = uxda.subset.longitude_interval(lons=(0.0, 45.0))
         """
         faces = self.ux_obj.uxgrid.get_faces_between_longitudes(lons)
 
         return self.ux_obj.isel(n_face=faces, inverse_indices=inverse_indices)
+
+    def constant_latitude_interval(
+        self,
+        lats: tuple[float, float],
+        inverse_indices: list[str] | set[str] | bool = False,
+    ) -> UxDataArray | UxDataset:
+        """Deprecated form of ``latitude_interval``. Use ``latitude_interval`` instead."""
+        warnings.warn(
+            f"{type(self.ux_obj).__name__}.subset.constant_latitude_interval was deprecated "
+            "in December 2026 and may be removed in a future release. Use latitude_interval instead.",
+            FutureWarning,
+        )
+        return self.latitude_interval(lats, inverse_indices=inverse_indices)
+
+    def constant_longitude_interval(
+        self,
+        lons: tuple[float, float],
+        inverse_indices: list[str] | set[str] | bool = False,
+    ) -> UxDataArray | UxDataset:
+        """Deprecated form of ``longitude_interval``. Use ``longitude_interval`` instead."""
+        warnings.warn(
+            f"{type(self.ux_obj).__name__}.subset.constant_longitude_interval was deprecated "
+            "in December 2026 and may be removed in a future release. Use longitude_interval instead.",
+            FutureWarning,
+        )
+        return self.longitude_interval(lons, inverse_indices=inverse_indices)

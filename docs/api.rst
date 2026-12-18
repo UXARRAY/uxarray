@@ -435,8 +435,8 @@ Grid
    Grid.subset.bounding_circle
    Grid.subset.constant_latitude
    Grid.subset.constant_longitude
-   Grid.subset.constant_latitude_interval
-   Grid.subset.constant_longitude_interval
+   Grid.subset.latitude_interval
+   Grid.subset.longitude_interval
 
 
 UxDataArray
@@ -452,8 +452,8 @@ UxDataArray
    UxDataArray.subset.bounding_circle
    UxDataArray.subset.constant_latitude
    UxDataArray.subset.constant_longitude
-   UxDataArray.subset.constant_latitude_interval
-   UxDataArray.subset.constant_longitude_interval
+   UxDataArray.subset.latitude_interval
+   UxDataArray.subset.longitude_interval
 
 
 Cross Sections
