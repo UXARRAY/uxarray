@@ -1,0 +1,23 @@
+# zizmor configuration: https://docs.zizmor.sh/configuration/
+#
+# Clean at `regular` and `pedantic` on the zizmor version pinned in
+# .pre-commit-config.yaml, with the one ignore below. Fix findings rather than adding ignores. `auditor` still flags
+# secrets-outside-env in asv-benchmarking.yml, which needs a deployment
+# environment in the repository settings, not a workflow change.
+#
+# Keep `unpinned-uses` at its default hash-pin policy: every `uses:` is pinned to
+# a commit SHA with a `# vX.Y.Z` comment, and Dependabot updates both. `ref-pin`
+# would allow a mutable ref on the action that receives secrets.UXARRAY_ASV_PAT.
+#
+# zizmor silently ignores unknown audit names (e.g. `unpinned-usez`), so check
+# the finding count moved after an edit. Ignores take `file.yml[:line[:col]]`;
+# prefer whole-file entries, since line numbers go stale.
+
+rules:
+  # workflow_run lets this post comments with a write token on fork PRs (#1547).
+  # It never checks out or runs PR code, and it resolves the target PR from the
+  # run's head repository, branch and commit, so a fork's results can only be
+  # posted to that fork's own PR.
+  dangerous-triggers:
+    ignore:
+      - asv-benchmarking-comment.yml
