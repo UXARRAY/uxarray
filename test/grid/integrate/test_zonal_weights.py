@@ -74,12 +74,23 @@ def test_get_zonal_faces_weight_at_constLat_equator():
 
     nt.assert_array_almost_equal(weights, expected_weights, decimal=3)
 
-    # face_1 lies entirely south of the equator, so a latitude of 20 degrees north
-    # does not cross it and it is not a valid candidate face
+
+def test_zonal_face_weights_robust_non_candidate_face():
+    # A face lying entirely south of the equator, between 0 and 45 degrees south
+    vertices = [[0.3 * np.pi, 0.0], [0.3 * np.pi, -0.25 * np.pi],
+                [0.6 * np.pi, -0.25 * np.pi], [0.6 * np.pi, 0.0]]
+    vertices = [_lonlat_rad_to_xyz(*v) for v in vertices]
+    face_edge_nodes = np.array([[vertices[i], vertices[(i + 1) % 4]] for i in range(4)])
+    face_latlon_bound = np.array([[-0.25 * np.pi, 0.0], [0.3 * np.pi, 0.6 * np.pi]])
+
+    # A latitude of 20 degrees north does not cross the face, so it is not a
+    # valid candidate and its weight cannot be computed
     with pytest.raises(ValueError, match="Found 0 intersections"):
-        _zonal_face_weights_robust(np.array([
-            face_0_edge_nodes, face_1_edge_nodes, face_2_edge_nodes
-        ]), np.sin(np.deg2rad(20)), latlon_bounds[:3])
+        _zonal_face_weights_robust(
+            np.array([face_edge_nodes]),
+            np.sin(np.deg2rad(20)),
+            np.array([face_latlon_bound]),
+        )
 
 
 @pytest.mark.parametrize("latitude_cart", [0.5, 1.0, -1.0])
