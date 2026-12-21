@@ -233,6 +233,7 @@ jobs:
           path: shards
 
       - name: Merge and compare
+        id: merge
         shell: bash -l {0}
         working-directory: ${{ env.ASV_DIR }}
         env:
@@ -246,22 +247,16 @@ jobs:
           cat asv_compare_results.txt
           # Where the time went, and how the next run will split it.
           PYTHONPATH=.. python -m benchmarks.helpers._partition --shards "$SHARDS" || true
-
-      # A cancelled or failed run records some durations or none. Saved, they'd be
-      # the newest cache, shadow the last complete one in setup's prefix restore,
-      # and the next run would split by count: one shard took 12 min, the rest 4.
-      - name: Check the recorded durations are complete
-        id: durations
-        if: always()
-        working-directory: ${{ env.ASV_DIR }}
-        run: |
-          if PYTHONPATH=.. python3 -m benchmarks.helpers._partition --check-complete; then
+          # A cancelled or failed run records some durations or none. Saved, they'd
+          # be the newest cache, shadow the last complete one in setup's prefix
+          # restore, and the next run would split by count (one shard 12 min, the rest 4).
+          if PYTHONPATH=.. python -m benchmarks.helpers._partition --check-complete; then
             echo "complete=true" >> "$GITHUB_OUTPUT"
           fi
 
       # Keyed per run so setup's prefix restore picks up the newest.
       - name: Save recorded durations for the next run
-        if: ${{ always() && steps.durations.outputs.complete == 'true' }}
+        if: ${{ always() && steps.merge.outputs.complete == 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ env.ASV_DIR }}/results

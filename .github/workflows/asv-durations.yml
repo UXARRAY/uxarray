@@ -4,10 +4,10 @@ name: ASV Durations (main)
 # durations, restored from a cache. A PR's caches are visible only to that PR,
 # so its first run has none and splits by count: one shard took 12 min, the rest
 # 4. Its restore falls back to the base branch's caches, so on each merge this
-# copies the merged PR's last complete durations into a cache on main.
+# copies the durations of the merged PR's last ASV run into a cache on main.
 #
-# It runs no benchmarks and executes no PR code: it reads JSON numbers from the
-# PR run's results artifact and checks them with main's own _partition.
+# It runs no benchmarks and no PR code: it reads JSON numbers from the PR run's
+# results artifact and checks them with main's own _partition.
 
 on:
   push:
@@ -17,7 +17,7 @@ on:
     inputs:
       pr:
         description: >-
-          Merged PR whose durations to promote. Default: the PR that merged the
+          PR whose durations to promote. Default: the PR that merged the
           dispatched commit. Dispatch on main, or the cache lands on another branch.
         required: false
 
@@ -45,70 +45,49 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Find the PR's last complete durations
-        id: durations
+      # By branch, not final commit: the run-benchmark label is often removed
+      # after a run, so later commits go unbenchmarked. A fork's branch name may
+      # match another PR's, but any complete run weighs the same suite.
+      - name: Find the merged PR's ASV run
+        id: run
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.inputs.pr }}
         run: |
           set -euo pipefail
-          if [ -n "$PR" ]; then
-            case "$PR" in
-              *[!0-9]*) echo "::error::pr must be a PR number, got '$PR'"; exit 1 ;;
-            esac
-            pr_json=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
-          else
-            pr_json=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
-              jq --arg base "$GITHUB_REF_NAME" \
-                '[.[] | select(.merged_at != null and .base.ref == $base)][0] // empty')
-          fi
-          if [ -z "$pr_json" ] || [ "$(jq -r .merged_at <<<"$pr_json")" = null ]; then
-            echo "::notice::No merged PR for ${PR:-$GITHUB_SHA}; main's durations stay as they are."
-            exit 0
-          fi
-          pr=$(jq -r .number <<<"$pr_json")
-          head_repo=$(jq -r '.head.repo.full_name // empty' <<<"$pr_json")
-          head_ref=$(jq -r .head.ref <<<"$pr_json")
+          pr=${PR:-$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            -q '[.[] | select(.merged_at)][0].number // empty')}
+          [ -n "$pr" ] || { echo "::notice::No merged PR for $GITHUB_SHA"; exit 0; }
+          branch=$(gh pr view "$pr" -R "$GITHUB_REPOSITORY" --json headRefName -q .headRefName)
+          id=$(gh run list -R "$GITHUB_REPOSITORY" -w asv-benchmarking-pr.yml -e pull_request \
+            -b "$branch" -s success -L 1 --json databaseId -q '.[0].databaseId // empty')
+          [ -n "$id" ] || { echo "::notice::PR #$pr has no ASV run"; exit 0; }
+          echo "::notice::Promoting the durations of PR #$pr from run $id"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
 
-          # Newest first. A fork's runs list no pull_requests, so match on the
-          # head branch and repo; "success" drops runs skipped for want of the
-          # run-benchmark label.
-          runs=$(gh api -X GET \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/asv-benchmarking-pr.yml/runs" \
-            -f event=pull_request -f status=success -f branch="$head_ref" -f per_page=20 |
-            jq -r --arg repo "$head_repo" \
-              '.workflow_runs[] | select(.head_repository.full_name == $repo) | .id')
+      - name: Download its results
+        if: steps.run.outputs.id
+        uses: actions/download-artifact@v8
+        with:
+          name: asv-benchmark-results-${{ runner.os }}
+          path: ${{ env.ASV_DIR }}
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
 
-          src="$RUNNER_TEMP/asv-pr"
-          for run in $runs; do
-            rm -rf "$src"
-            # An older run's artifact may have expired.
-            gh run download "$run" -R "$GITHUB_REPOSITORY" \
-              -n asv-benchmark-results-Linux -D "$src" || continue
-            # Guards against another PR's branch of the same name.
-            [ "$(cat "$src/pr_number.txt" 2>/dev/null)" = "$pr" ] || continue
-            # Only the JSON _partition reads: benchmarks.json and the per-commit files.
-            rm -rf "$ASV_DIR/results"
-            for f in "$src"/results/benchmarks.json "$src"/results/*/*.json; do
-              [ -f "$f" ] && [ ! -L "$f" ] || continue
-              dst="$ASV_DIR/results/${f#"$src/results/"}"
-              mkdir -p "$(dirname "$dst")"
-              cp "$f" "$dst"
-            done
-            # A run cancelled or failed partway recorded only some durations.
-            if (cd "$ASV_DIR" && PYTHONPATH=.. python3 -m benchmarks.helpers._partition --check-complete); then
-              echo "found=true" >> "$GITHUB_OUTPUT"
-              echo "::notice::Promoting the durations of PR #$pr from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
-              exit 0
-            fi
-          done
-          rm -rf "$ASV_DIR/results"
-          echo "::notice::PR #$pr has no complete ASV run; main's durations stay as they are."
+      # A run cancelled or failed partway recorded only some durations.
+      - name: Check they are complete
+        id: durations
+        if: steps.run.outputs.id
+        working-directory: ${{ env.ASV_DIR }}
+        run: |
+          if PYTHONPATH=.. python3 -m benchmarks.helpers._partition --check-complete; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          fi
 
       # Same path and key prefix the PR workflow restores; keyed per run so its
       # prefix restore picks up the newest.
       - name: Save them for PR runs
-        if: steps.durations.outputs.found == 'true'
+        if: steps.durations.outputs.complete == 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ env.ASV_DIR }}/results
