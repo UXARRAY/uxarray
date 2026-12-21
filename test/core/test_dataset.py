@@ -193,8 +193,8 @@ def test_uxdataset_init_from_xarray_dataset():
     assert "x" in uxds.coords
     assert uxds.attrs["source"] == "testing"
 
-def test_uxdataset_to_array():
-    """Tests UxDataset.to_array(), ensuring `dim` and `name` kwargs work too."""
+def test_uxdataset_to_dataarray():
+    """Tests UxDataset.to_dataarray(), ensuring `dim` and `name` kwargs work too."""
     uxds = UxDataset(
         data_vars={
             "a": ("x", [1, 2]),
@@ -205,17 +205,17 @@ def test_uxdataset_to_array():
         attrs={"source": "testing"},
     )
     # first check basic functionality without worrying about kwargs
-    arr = uxds.to_array()
+    arr = uxds.to_dataarray()
     assert isinstance(arr, ux.UxDataArray)
     assert arr.sizes == {"variable": 3, "x": 2, "y": 4}
     assert arr.attrs["source"] == "testing"
     for k, c in arr.coords.items():
         assert k in arr.coords and c.equals(arr.coords[k])
     # next check that dim & name args/kwargs work as expected.
-    arr1 = uxds.to_array('custom_dim')
+    arr1 = uxds.to_dataarray('custom_dim')
     assert arr1.sizes == {"custom_dim": 3, "x": 2, "y": 4}
     assert arr1.name is None
-    arr2 = uxds.to_array(dim='custom_dim', name='custom_name')
+    arr2 = uxds.to_dataarray(dim='custom_dim', name='custom_name')
     assert arr2.name == 'custom_name'
 
 
