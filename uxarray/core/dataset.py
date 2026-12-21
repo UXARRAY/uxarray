@@ -880,7 +880,7 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
 
         return UxDataset(integrated_vars, uxgrid=self.uxgrid)
 
-    def to_array(
+    def to_dataarray(
         self,
         dim: Hashable = "variable",
         name: Hashable = None,
@@ -888,7 +888,7 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
         """Convert this ``uxarray.UxDataset`` into a ``uxarray.UxDataArray``,
         attaching this UxDataset's uxgrid to the result.
 
-        Similarly to xarray.Dataset.to_array(), the data variables will be
+        Similarly to xarray.Dataset.to_dataarray(), the data variables will be
         broadcast against each other and stacked along the first axis of
         the new array. All coordinates of this dataset will remain coordinates.
 
@@ -905,7 +905,7 @@ class UxDataset(UxSupportsArithmetic, xr.Dataset):
             The ``uxarray.UxDataset`` represented as a ``uxarray.UxDataArray``
         """
 
-        xarr = super().to_array(dim=dim, name=name)
+        xarr = super().to_dataarray(dim=dim, name=name)
         return UxDataArray(xarr, uxgrid=self._uxgrid)
         # _uxgrid not uxgrid; converting to UxDataArray is not a grid-aware method.
 

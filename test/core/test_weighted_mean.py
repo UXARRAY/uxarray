@@ -176,7 +176,7 @@ def test_weighted_mean_if_provided_weights():
     ds_edge = ux.tutorial.open_dataset('quad-hexagon-random-edge')
     for ds in [ds_face, ds_node, ds_edge]:
         assert len(ds.dims) == 1 and len(ds.data_vars) == 1
-        arr = ds.to_array('variable').isel(variable=0)
+        arr = ds.to_dataarray('variable').isel(variable=0)
         weights_values = np.arange(arr.size)
         weights_nparr = weights_values
         weights_list = list(weights_nparr)
@@ -190,7 +190,7 @@ def test_weighted_mean_if_provided_weights():
         # repeat checks but for UxDataset:
         for weights in [weights_nparr, weights_list, weights_da]:
             weighted_mean_ds = ds.weighted_mean(weights=weights)
-            weighted_mean = weighted_mean_ds.to_array('variable').isel(variable=0)
+            weighted_mean = weighted_mean_ds.to_dataarray('variable').isel(variable=0)
             assert weighted_mean.ndim == 0
             nt.assert_equal(weighted_mean.item(), expected_weighted_mean)
         ## special cases for xr.DataArray and/or chunked weights:
@@ -209,7 +209,7 @@ def test_weighted_mean_if_provided_weights():
         # has grid_dim coords which disagree with arr's coords --> need to crash.
         grid_dim = arr._grid_dim
         dsC = ds.assign_coords({grid_dim: 10*np.arange(ds.sizes[grid_dim])})
-        arrC = dsC.to_array('variable').isel(variable=0)
+        arrC = dsC.to_dataarray('variable').isel(variable=0)
         weightsC0 = arrC.to_xarray().assign_coords({grid_dim: 100*np.arange(arrC.sizes[grid_dim])})
         weightsC1 = arrC.to_xarray().isel({grid_dim: [0,1]})
         with pytest.raises(ux.errors.DimensionError):
@@ -222,7 +222,7 @@ def test_weighted_mean_if_provided_weights():
             dsC.weighted_mean(weights=weightsC1)
         # chunked weights and/or chunked input --> chunked result
         dsc = ds.chunk({ds._grid_dim: -1})
-        arrc = dsc.to_array('variable').isel(variable=0)
+        arrc = dsc.to_dataarray('variable').isel(variable=0)
         weightsc_xr = weights_da.chunk({ds._grid_dim: -1})
         weightsc_da = weightsc_xr.data   # weights as dask array
         assert arrc.weighted_mean(weights=weights_da).chunks is not None
