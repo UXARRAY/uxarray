@@ -512,32 +512,54 @@ def _build_face_edge_connectivity(
     return face_edge_connectivity
 
 
+def _rows_with_repeated_node(face_node_connectivity):
+    """Boolean mask of the rows in which some node index appears more than once,
+    ignoring ``INT_FILL_VALUE`` padding."""
+    ordered = np.sort(face_node_connectivity, axis=1)
+    return (
+        (ordered[:, 1:] == ordered[:, :-1]) & (ordered[:, 1:] != INT_FILL_VALUE)
+    ).any(axis=1)
+
+
 def _collapse_repeated_face_corners(
-    face_node_connectivity, canonical_values, row_offset=0
+    face_node_connectivity,
+    canonical_values=None,
+    row_offset=0,
+    raise_on_nonconsecutive=True,
 ):
     """Collapse consecutive (cyclically) repeated corners in each face row.
 
-    Remapping two originally-distinct, now-coincident corners of the same
-    face to a single canonical node can leave that node referenced twice in
-    a row, e.g. a quad (A, P, P, B) at a merged pole -- a triangle stored as
-    a 4-column row with one corner repeated. This pads it back down to
-    (A, P, B, FILL) so it is treated as the triangle it actually is.
-    Nonconsecutive repeats are invalid; collapsed pole rows are preserved.
+    A face stored with one of its corners repeated is really a smaller face.
+    This happens in two ways:
 
-    Only rows containing a value in ``canonical_values`` (nodes that
-    absorbed at least one duplicate) are inspected, since no other row can
-    have gained a repeat from the remap.
+    - Remapping two originally-distinct, now-coincident corners of the same
+      face to a single canonical node, e.g. a quad (A, P, P, B) at a merged
+      pole -- a triangle stored as a 4-column row with one corner repeated.
+    - SCRIP, which has no fill value for corners, pads a short face by
+      repeating one of its corners.
+
+    Either way the row is packed back down, (A, P, B, FILL), so it is treated
+    as the face it actually is. ``INT_FILL_VALUE`` slots are padding wherever
+    they sit in the row. Rows with fewer than three distinct corners are left
+    unchanged: some SCRIP/OASIS grids intentionally encode collapsed pole rows.
 
     Parameters
     ----------
     face_node_connectivity : np.ndarray
-        ``(n_face, n_max_face_nodes)`` corner indices, already remapped to
-        canonical nodes and padded with ``INT_FILL_VALUE``.
-    canonical_values : np.ndarray
-        1-D array of the canonical node indices that absorbed a duplicate.
+        ``(n_face, n_max_face_nodes)`` corner indices, padded with
+        ``INT_FILL_VALUE``.
+    canonical_values : np.ndarray, optional
+        1-D array of the canonical node indices that absorbed a duplicate
+        during coincident-node merging. Only rows containing one of them are
+        inspected, since no other row can have gained a repeat from the remap.
+        ``None`` inspects every row that repeats a node.
     row_offset : int, default=0
         Global index of the first row, used only so the error message names
         the right face when called on one dask block.
+    raise_on_nonconsecutive : bool, default=True
+        Whether a row whose repeated corner is not adjacent to its twin, e.g.
+        a bowtie (A, B, A, C), raises ``GridInvalidError``. ``False`` leaves
+        the row unchanged.
 
     Returns
     -------
@@ -545,12 +567,14 @@ def _collapse_repeated_face_corners(
         The input is never modified in place. A modified copy is returned if
         any row changed, otherwise the input object itself.
     """
-    if len(canonical_values) == 0:
+    if canonical_values is None:
+        affected_rows = np.flatnonzero(_rows_with_repeated_node(face_node_connectivity))
+    elif len(canonical_values) == 0:
         return face_node_connectivity
-
-    affected_rows = np.flatnonzero(
-        np.isin(face_node_connectivity, canonical_values).any(axis=1)
-    )
+    else:
+        affected_rows = np.flatnonzero(
+            np.isin(face_node_connectivity, canonical_values).any(axis=1)
+        )
     if len(affected_rows) == 0:
         return face_node_connectivity
 
@@ -562,7 +586,7 @@ def _collapse_repeated_face_corners(
         if n_valid <= 1:
             continue
 
-        corners = row[:n_valid]
+        corners = row[valid]
         keep = corners != np.roll(corners, 1)
         compacted = corners[keep]
         n_distinct = len(np.unique(compacted))
@@ -572,6 +596,8 @@ def _collapse_repeated_face_corners(
             # a construction error; downstream code already handles them.
             continue
         if n_distinct != len(compacted):
+            if not raise_on_nonconsecutive:
+                continue
             raise GridInvalidError(
                 f"Face {row_offset + row_index} has nonconsecutive repeated corners after "
                 "coincident-node merging."
