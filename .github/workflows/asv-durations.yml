@@ -6,8 +6,9 @@ name: ASV Durations (main)
 # 4. Its restore falls back to the base branch's caches, so on each merge this
 # copies the durations of the merged PR's last ASV run into a cache on main.
 #
-# It runs no benchmarks and no PR code: it reads JSON numbers from the PR run's
-# results artifact and checks them with main's own _partition.
+# It runs no benchmarks and no PR code. The PR run's artifact is the PR's to
+# fill, so it is unpacked outside the checkout and only its results JSON is
+# copied in, then checked with main's own _partition.
 
 on:
   push:
@@ -76,22 +77,32 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: asv-benchmark-results-${{ runner.os }}
-          path: ${{ env.ASV_DIR }}
+          path: ${{ runner.temp }}/pr-run
           run-id: ${{ steps.run.outputs.id }}
           github-token: ${{ github.token }}
 
-      # A run cancelled or failed partway recorded only some durations; and a
-      # branch reused by a later PR in the same repo could be another PR's run.
+      # Only results JSON comes into the checkout: unpacked over benchmarks/, an
+      # artifact's helpers/_partition.py would replace main's and run here.
+      # Regular files only: find's -type f skips symlinks and it doesn't follow
+      # linked dirs. A branch reused by a later PR in the same repo could give
+      # another PR's run; a run cancelled or failed partway, some durations.
       - name: Check they are complete
         id: durations
         if: steps.run.outputs.id
-        working-directory: ${{ env.ASV_DIR }}
         env:
           PR: ${{ steps.run.outputs.pr }}
+          RUN: ${{ steps.run.outputs.id }}
+          RUN_DIR: ${{ runner.temp }}/pr-run
         run: |
-          if [ "$(cat pr_number.txt 2>/dev/null)" != "$PR" ]; then
-            echo "::notice::Run's pr_number.txt is not PR #$PR; not promoting"
-          elif PYTHONPATH=.. python3 -m benchmarks.helpers._partition --check-complete; then
+          if [ "$(cat "$RUN_DIR/pr_number.txt" 2>/dev/null)" != "$PR" ]; then
+            echo "::notice::Run $RUN has no results for PR #$PR (expired, or another PR's); not promoting"
+            exit 0
+          fi
+          (cd "$RUN_DIR/results" && find . -maxdepth 2 -type f -name '*.json' -print0) |
+            while IFS= read -r -d '' f; do
+              mkdir -p "$ASV_DIR/results/${f%/*}" && cp "$RUN_DIR/results/$f" "$ASV_DIR/results/$f"
+            done
+          if python3 -m benchmarks.helpers._partition --check-complete; then
             echo "complete=true" >> "$GITHUB_OUTPUT"
           fi
 
