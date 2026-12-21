@@ -363,7 +363,7 @@ UxDataset
 .. autosummary::
    :toctree: generated/
 
-   UxDataset.to_array
+   UxDataset.to_dataarray
    UxDataset.to_xarray
 
 
