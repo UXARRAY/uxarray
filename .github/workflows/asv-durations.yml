@@ -45,9 +45,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # By branch, not final commit: the run-benchmark label is often removed
-      # after a run, so later commits go unbenchmarked. A fork's branch name may
-      # match another PR's, but any complete run weighs the same suite.
+      # By head branch and repo, not final commit: the run-benchmark label is
+      # often removed after a run, so later commits go unbenchmarked. Runs
+      # without the label conclude "skipped", so a successful one has results.
       - name: Find the merged PR's ASV run
         id: run
         env:
@@ -58,15 +58,21 @@ jobs:
           pr=${PR:-$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
             -q '[.[] | select(.merged_at)][0].number // empty')}
           [ -n "$pr" ] || { echo "::notice::No merged PR for $GITHUB_SHA"; exit 0; }
-          branch=$(gh pr view "$pr" -R "$GITHUB_REPOSITORY" --json headRefName -q .headRefName)
-          id=$(gh run list -R "$GITHUB_REPOSITORY" -w asv-benchmarking-pr.yml -e pull_request \
-            -b "$branch" -s success -L 1 --json databaseId -q '.[0].databaseId // empty')
+          read -r repo branch < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" \
+            -q '"\(.head.repo.full_name) \(.head.ref)"')
+          # Forks often share branch names (main, patch-1), so match the repo too.
+          id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/asv-benchmarking-pr.yml/runs" \
+            -f event=pull_request -f status=success -f branch="$branch" -f per_page=100 \
+            -q "[.workflow_runs[] | select(.head_repository.full_name == \"$repo\")][0].id // empty")
           [ -n "$id" ] || { echo "::notice::PR #$pr has no ASV run"; exit 0; }
           echo "::notice::Promoting the durations of PR #$pr from run $id"
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
+      # Artifacts expire after 90 days; then the check below finds nothing.
       - name: Download its results
         if: steps.run.outputs.id
+        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: asv-benchmark-results-${{ runner.os }}
@@ -74,13 +80,18 @@ jobs:
           run-id: ${{ steps.run.outputs.id }}
           github-token: ${{ github.token }}
 
-      # A run cancelled or failed partway recorded only some durations.
+      # A run cancelled or failed partway recorded only some durations; and a
+      # branch reused by a later PR in the same repo could be another PR's run.
       - name: Check they are complete
         id: durations
         if: steps.run.outputs.id
         working-directory: ${{ env.ASV_DIR }}
+        env:
+          PR: ${{ steps.run.outputs.pr }}
         run: |
-          if PYTHONPATH=.. python3 -m benchmarks.helpers._partition --check-complete; then
+          if [ "$(cat pr_number.txt 2>/dev/null)" != "$PR" ]; then
+            echo "::notice::Run's pr_number.txt is not PR #$PR; not promoting"
+          elif PYTHONPATH=.. python3 -m benchmarks.helpers._partition --check-complete; then
             echo "complete=true" >> "$GITHUB_OUTPUT"
           fi
 
