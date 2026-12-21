@@ -22,7 +22,7 @@ models have their own grid format (e.g. MPAS, ICON). Below is a list of support 
 * FESOM2
 * HEALPix
 
-To add support for another format, see :ref:`new-grid-format` in the Contributor's Guide.
+To add support for another format, see :ref:`new-grid-format`.
 
 UGRID
 =====
