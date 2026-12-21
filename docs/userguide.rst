@@ -115,7 +115,6 @@ These user guides provide additional details about specific features in UXarray.
    user-guide/terminology.rst
    user-guide/representation.rst
    user-guide/grid-formats.rst
-   user-guide/adding-grid-formats.rst
    user-guide/data-structures.ipynb
    user-guide/parallel-load-ux-with-dask.ipynb
    user-guide/plotting.ipynb

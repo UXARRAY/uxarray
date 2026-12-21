@@ -1,5 +1,7 @@
 .. currentmodule:: uxarray
 
+.. orphan:
+
 .. _new-grid-format:
 
 Adding Support for a New Grid Format
@@ -98,7 +100,7 @@ registering the format:
     )
     uxgrid.validate()
 
-    data = xr.Dataset({"t": ("nCells", [1.0, 2.0])})
+    data = xr.Dataset({"psi": ("nCells", [1.0, 2.0])})
     uxds = ux.open_dataset(uxgrid, data)  # "nCells" is renamed to "n_face"
 
 2. Detect the Format
