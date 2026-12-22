@@ -491,4 +491,3 @@ class TestZonalAnomaly:
             uxda.zonal_anomaly(lat=[42.0])  # too few edges
         with pytest.raises(ValueError, match="monotonic"):
             uxda.zonal_anomaly(lat=[10.0, -10.0, 30.0])
-
