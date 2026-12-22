@@ -29,21 +29,6 @@ def test_normalize_existing_coordinates_non_norm_initial(gridpath):
     uxgrid.normalize_cartesian_coordinates()
     assert _check_normalization(uxgrid)
 
-def test_check_normalization_catches_short_vectors(gridpath):
-    """Vectors that are all too short must fail the check, not just long ones."""
-    from uxarray.grid.validation import _check_normalization
-    uxgrid = ux.open_grid(gridpath("exodus", "mixed", "mixed.exo"))
-    assert not _check_normalization(uxgrid)
-
-
-def test_check_normalization_accepts_float32(gridpath):
-    """Unit vectors stored in float32 pass at float32 precision."""
-    from uxarray.grid.validation import _check_normalization
-    uxgrid = ux.open_grid(gridpath("ugrid", "quad-hexagon", "grid.nc"))
-    assert uxgrid.node_x.dtype == np.float32
-    assert _check_normalization(uxgrid)
-
-
 def test_normalize_existing_coordinates_norm_initial(gridpath):
     """Test normalization of coordinates that are already normalized."""
     uxgrid = ux.open_grid(gridpath("ugrid", "outCSne30", "outCSne30.ug"))

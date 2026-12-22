@@ -617,6 +617,20 @@ class TestBoundingBoxSubset:
         assert self.POLE not in self.screened(make(gridpath), [170, -170], [70, 90])
         assert self.POLE in self.screened(make(gridpath), [-180, 180], [70, 90])
 
+    def test_pole_vertex_longitude_is_not_screened(self):
+        """A face with a vertex at the pole is kept by a box around its other nodes.
+
+        The pole node is stored with longitude 0, which the face bounds ignore.
+        The node screen must ignore it too, or it would reject the face while
+        the whole-mesh bounds path keeps it.
+        """
+        faces = [[[100, 80], [120, 80], [0, 90]], [[-100, 80], [-80, 80], [0, 90]]]
+        grid = ux.Grid.from_face_vertices(faces, latlon=True)
+        assert grid.node_lon.values[grid.node_lat.values == 90].item() == 0
+        assert list(self.screened(grid, [99, 121], [79, 90])) == [0]
+        assert list(self.screened(grid, [-101, -79], [79, 90])) == [1]
+        np.testing.assert_allclose(grid.face_bounds_lon, [[100, 120], [-100, -80]])
+
     def test_region_outside_a_partial_grid_is_empty(self, gridpath, datasetpath):
         """A box genuinely off the mesh yields no faces and an empty subset.
 

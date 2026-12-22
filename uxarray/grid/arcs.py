@@ -5,7 +5,7 @@ from numba import njit
 
 from uxarray.constants import MACHINE_EPSILON
 from uxarray.grid.utils import _angle_of_2_vectors
-from uxarray.utils.computing import _cdp8, accucross
+from uxarray.utils.computing import _normal_dot_value, accucross
 from uxarray.utils.numba_math import (
     _numba_add3,
     _numba_cross3,
@@ -351,44 +351,6 @@ def compute_arc_length(pt_a, pt_b):
     delta_theta = np.arctan2(cross_2d, dot_2d)
 
     return rho * abs(delta_theta)
-
-
-@njit(cache=True, inline="always")
-def _normal_dot_value(nx_hi, ny_hi, nz_hi, nx_lo, ny_lo, nz_lo, q0, q1, q2):
-    """Compensated dot of an already-computed ``(hi, lo)`` normal with ``q``.
-
-    This is the second half of :func:`_orient3d_on_sphere_value`, split out
-    so that callers holding a normal that is invariant across many queries (e.g.
-    the ray plane ``q x R`` in the spherical point-in-polygon kernel, which is
-    the same for every edge of a face) can compute the cross product once and
-    reuse it, paying only this dot per query.
-
-    Keeps the normal's ``hi``/``lo`` parts separate through the dot product
-    (via ``_cdp8``, treating this as a 6-term compensated sum with two
-    zero-padded terms) instead of collapsing each component to a single float
-    first -- ``fl(nx_hi + nx_lo)`` typically just rounds back to ``nx_hi``,
-    discarding the compensated cross product's extra precision before it is
-    used.
-    """
-    s, lo = _cdp8(
-        q0,
-        q0,
-        q1,
-        q1,
-        q2,
-        q2,
-        0.0,
-        0.0,
-        nx_hi,
-        nx_lo,
-        ny_hi,
-        ny_lo,
-        nz_hi,
-        nz_lo,
-        0.0,
-        0.0,
-    )
-    return s + lo
 
 
 @njit(cache=True)

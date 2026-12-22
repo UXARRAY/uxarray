@@ -881,8 +881,11 @@ class SpatialHash:
         # Hash grid size
         self._dh = self._hash_cell_size()
 
-        # Allocate bins for the boxes inserted into the hash. Great-circle
-        # edges and faces enclosing a pole can extend beyond their vertices.
+        # The hash stores each face's lat/lon bounds, so the bin grid must
+        # cover the bounds, not just the nodes: a great-circle edge bulges
+        # past its endpoints and a face around a pole reaches +-90, and
+        # inserting such a box into a grid sized from node extents indexes
+        # past the end of the bin list.
         lon_bounds = self._source_grid.face_bounds_lon.to_numpy()
         lat_bounds = self._source_grid.face_bounds_lat.to_numpy()
         lon_min, lon_max = np.deg2rad([np.min(lon_bounds), np.max(lon_bounds)])

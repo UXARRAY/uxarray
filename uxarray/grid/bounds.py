@@ -7,6 +7,7 @@ from numba import njit, prange
 
 from uxarray.constants import ERROR_TOLERANCE, INT_FILL_VALUE
 from uxarray.grid.arcs import (
+    _PREDICATE_ZERO_TOL,
     extreme_gca_latitude,
     point_within_gca,
 )
@@ -14,119 +15,34 @@ from uxarray.grid.geometry import pole_point_inside_polygon
 from uxarray.grid.point_in_face import (
     _LOC_INSIDE,
     _LOC_OUTSIDE,
-    _point_in_polygon_sphere,
+    _classify_polygon_nodes,
+    _cross,
 )
-from uxarray.utils.computing import accucross
 from uxarray.utils.numba_math import (
     _numba_abs3,
     _numba_sub3,
 )
 from uxarray.utils.parallel import parallel_njit
 
-_NORTH_POLE = np.array([0.0, 0.0, 1.0])
-_SOUTH_POLE = np.array([0.0, 0.0, -1.0])
+_NORTH_POLE = (0.0, 0.0, 1.0)
+_SOUTH_POLE = (0.0, 0.0, -1.0)
 
+# A unit vector whose horizontal part hypot(x, y) is at most this is treated
+# as a pole: its z is then exactly +-1.0 in float64 and atan2(y, x) is pure
+# rounding noise, not a longitude. arcs.py uses the same value as the size of
+# a compensated cross product that counts as zero for unit-vector inputs; in
+# _gca_face_bounds it also decides whether an edge's great circle passes over
+# a pole (normal horizontal to within rounding). _POLE_LAT_DEG is the same
+# criterion for nodes given as latitude in degrees.
+_POLE_TOL = _PREDICATE_ZERO_TOL
+_POLE_LAT_DEG = 90.0 - math.degrees(_POLE_TOL)
 
-@njit(cache=True)
-def _gca_face_bounds(verts):
-    """Latitude and longitude bounds in radians of an ordered minor-arc ring."""
-    lat_min, lat_max = math.pi / 2, -math.pi / 2
-    pole_cut = -1
-    opposite_poles = False
-    for i in range(len(verts)):
-        a, b = verts[i - 1], verts[i]
-        r = math.hypot(b[0], b[1])
-        lat = math.atan2(b[2], r)
-        lat_min, lat_max = min(lat_min, lat), max(lat_max, lat)
-
-        if r <= 1e-15:
-            pole_cut = (i + 1) % len(verts)
-            if math.hypot(a[0], a[1]) <= 1e-15 and a[2] * b[2] < 0.0:
-                opposite_poles = True
-
-        # n x a and n x b are the forward tangents at the endpoints. If
-        # their z components have opposite signs, the arc contains the
-        # latitude extremum of its great circle. Keep it even on short arcs.
-        nx, ny, nz, lx, ly, lz = accucross(a[0], a[1], a[2], b[0], b[1], b[2])
-        nx, ny, nz = nx + lx, ny + ly, nz + lz
-        start = nx * a[1] - ny * a[0]
-        end = nx * b[1] - ny * b[0]
-        if start * end < 0.0 and abs(nz) <= 1e-15 * math.hypot(nx, ny):
-            pole_cut = i  # this edge runs over a pole
-        if start > 0.0 and end < 0.0:
-            lat_max = max(lat_max, math.atan2(math.hypot(nx, ny), abs(nz)))
-        elif start < 0.0 and end > 0.0:
-            lat_min = min(lat_min, -math.atan2(math.hypot(nx, ny), abs(nz)))
-
-    # There is no unique minor arc between opposite poles. Longitude cannot
-    # exclude candidates for this edge (e.g. a hemisphere in a spatial hash).
-    if opposite_poles:
-        return -math.pi / 2, math.pi / 2, 0.0, 2 * math.pi
-
-    # Longitude is monotone on each minor arc except at a pole, where it
-    # is undefined. Start just after such a cut if present: the other edges
-    # determine which longitude interval is covered, not the arbitrary
-    # longitude of a pole vertex or the +/-pi tie on an edge over a pole.
-    lon_min = lon_max = last_lon = unwrapped = 0.0
-    have_lon = False
-    for j in range(len(verts) + (pole_cut < 0)):
-        b = verts[(max(0, pole_cut) + j) % len(verts)]
-        if math.hypot(b[0], b[1]) <= 1e-15:
-            continue
-        lon = math.atan2(b[1], b[0])
-        if have_lon:
-            delta = lon - last_lon
-            if delta > math.pi:
-                delta -= 2 * math.pi
-            elif delta < -math.pi:
-                delta += 2 * math.pi
-            unwrapped += delta
-            lon_min, lon_max = min(lon_min, unwrapped), max(lon_max, unwrapped)
-        else:
-            lon_min = lon_max = unwrapped = lon
-            have_lon = True
-        last_lon = lon
-
-    # A ring in an open longitude semicircle cannot enclose a pole. This
-    # screen works for large faces too, regardless of their vertex latitudes.
-    if lon_max - lon_min >= math.pi - 1e-12:
-        north = _point_in_polygon_sphere(_NORTH_POLE, verts)
-        south = _point_in_polygon_sphere(_SOUTH_POLE, verts)
-        if north != _LOC_OUTSIDE:
-            lat_max = math.pi / 2
-        if south != _LOC_OUTSIDE:
-            lat_min = -math.pi / 2
-        if north == _LOC_INSIDE or south == _LOC_INSIDE:
-            return lat_min, lat_max, 0.0, 2 * math.pi
-    if lon_max - lon_min >= 2 * math.pi:
-        return lat_min, lat_max, 0.0, 2 * math.pi
-    return lat_min, lat_max, lon_min % (2 * math.pi), lon_max % (2 * math.pi)
-
-
-@parallel_njit
-def _construct_face_bounds_array_gca(
-    face_node_connectivity, n_nodes_per_face, node_x, node_y, node_z
-):
-    """Bounds for faces with great-circle edges, in radians, shaped (face, lat/lon, min/max)."""
-    n_face = face_node_connectivity.shape[0]
-    bounds = np.empty((n_face, 2, 2), dtype=np.float64)
-    for face in prange(n_face):
-        k = n_nodes_per_face[face]
-        if k == 0:
-            bounds[face, :, :] = np.nan
-            continue
-        verts = np.empty((k, 3))
-        vi = 0
-        for node in face_node_connectivity[face]:
-            if node != INT_FILL_VALUE:
-                verts[vi, 0] = node_x[node]
-                verts[vi, 1] = node_y[node]
-                verts[vi, 2] = node_z[node]
-                vi += 1
-        lo, hi, west, east = _gca_face_bounds(verts)
-        bounds[face, 0, 0], bounds[face, 0, 1] = lo, hi
-        bounds[face, 1, 0], bounds[face, 1, 1] = west, east
-    return bounds
+# A ring's longitude span is accumulated from per-vertex differences, each
+# carrying a few ulp of rounding, so a span of exactly half a turn can come
+# out just under pi. Allowing this much slack (far below any edge length)
+# makes the half-turn screen in _gca_face_bounds err toward running the
+# pole test, which only costs time.
+_LON_SPAN_TOL = 1e-12
 
 
 def _populate_face_bounds(
@@ -255,6 +171,147 @@ def _populate_face_bounds(
         return bounds_da
     else:
         grid._ds["bounds"] = bounds_da
+
+
+@parallel_njit
+def _construct_face_bounds_array_gca(
+    face_node_connectivity, n_nodes_per_face, node_x, node_y, node_z
+):
+    """Bounds of faces whose edges are all great-circle arcs.
+
+    Result has shape (n_face, 2, 2) in radians, indexed as
+    ``[face, lat/lon, min/max]`` like :func:`_construct_face_bounds_array`.
+    Faces with no nodes get NaN bounds.
+    """
+    n_face = face_node_connectivity.shape[0]
+    bounds = np.empty((n_face, 2, 2), dtype=np.float64)
+    for face in prange(n_face):
+        k = n_nodes_per_face[face]
+        if k == 0:
+            bounds[face, :, :] = np.nan
+            continue
+        lat_min, lat_max, lon_min, lon_max = _gca_face_bounds(
+            face_node_connectivity[face, :k], node_x, node_y, node_z
+        )
+        bounds[face, 0, 0], bounds[face, 0, 1] = lat_min, lat_max
+        bounds[face, 1, 0], bounds[face, 1, 1] = lon_min, lon_max
+    return bounds
+
+
+@njit(cache=True)
+def _gca_face_bounds(nodes_idx, node_x, node_y, node_z):
+    """Latitude and longitude bounds of one face with great-circle edges.
+
+    The face is the ring of nodes ``nodes_idx`` (in order, closed implicitly),
+    with consecutive nodes joined by minor great-circle arcs. Node coordinates
+    are unit vectors indexed through ``nodes_idx`` so no per-face array is built.
+
+    Returns ``(lat_min, lat_max, lon_min, lon_max)`` in radians. Latitudes are
+    in ``[-pi/2, pi/2]``. Longitudes are in ``[0, 2*pi)`` and ``lon_min`` may
+    exceed ``lon_max`` when the face crosses the antimeridian; a face that
+    spans all longitudes is returned as ``(0, 2*pi)``.
+
+    The method, in four steps:
+
+    1. Latitude. Every vertex latitude bounds the face, but an edge can bulge
+       past both its endpoints: a great circle reaches its extreme latitude
+       where its tangent is horizontal. With ``n = a x b`` the tangents at the
+       endpoints point along ``n x a`` and ``n x b``; if their z components
+       differ in sign the extremum lies on the minor arc, at latitude
+       ``atan2(|n_xy|, |n_z|)``.
+    2. Poles. A vertex at a pole, or an edge whose great circle passes over
+       one (``n`` horizontal), has no meaningful longitude there. Remember
+       where that happens so step 3 can skip it.
+    3. Longitude. Along a minor arc that does not pass over a pole, longitude
+       moves one way (a great circle meets each meridian plane at just two
+       antipodal points), so the vertex longitudes alone span the face. Walk
+       the vertices from just after any pole cut, accumulating the wrapped
+       difference between consecutive longitudes; the running sum's extremes
+       are the bounds, without any antimeridian special case.
+    4. Enclosed poles. A ring whose longitude span is under half a turn cannot
+       go around a pole. Otherwise test each pole with the point-in-polygon
+       predicate; a pole inside widens latitude to +-pi/2 and longitude to a
+       full turn.
+    """
+    n = len(nodes_idx)
+    lat_min, lat_max = math.pi / 2, -math.pi / 2
+    pole_cut = -1  # index of the first vertex after a pole vertex or pole edge
+    opposite_poles = False
+    for i in range(n):
+        ia, ib = nodes_idx[i - 1], nodes_idx[i]
+        a = (node_x[ia], node_y[ia], node_z[ia])
+        b = (node_x[ib], node_y[ib], node_z[ib])
+        r = math.hypot(b[0], b[1])
+        lat = math.atan2(b[2], r)
+        lat_min, lat_max = min(lat_min, lat), max(lat_max, lat)
+
+        if r <= _POLE_TOL:
+            pole_cut = (i + 1) % n
+            if math.hypot(a[0], a[1]) <= _POLE_TOL and a[2] * b[2] < 0.0:
+                opposite_poles = True
+
+        # Step 1: the edge contains its great circle's latitude extremum when
+        # the forward tangents n x a and n x b have z components of opposite
+        # sign. Only the signs matter, so this holds for short arcs too.
+        n_hi, n_lo = _cross(a, b)
+        nx, ny, nz = n_hi[0] + n_lo[0], n_hi[1] + n_lo[1], n_hi[2] + n_lo[2]
+        start = nx * a[1] - ny * a[0]  # z component of n x a
+        end = nx * b[1] - ny * b[0]  # z component of n x b
+        if start * end < 0.0 and abs(nz) <= _POLE_TOL * math.hypot(nx, ny):
+            pole_cut = i  # normal is horizontal: this edge runs over a pole
+        if start > 0.0 and end < 0.0:
+            lat_max = max(lat_max, math.atan2(math.hypot(nx, ny), abs(nz)))
+        elif start < 0.0 and end > 0.0:
+            lat_min = min(lat_min, -math.atan2(math.hypot(nx, ny), abs(nz)))
+
+    # There is no unique minor arc between opposite poles. Longitude cannot
+    # exclude candidates for this edge (e.g. a hemisphere in a spatial hash).
+    if opposite_poles:
+        return -math.pi / 2, math.pi / 2, 0.0, 2 * math.pi
+
+    # Step 3: walk the ring starting just after the pole cut, if there is one,
+    # so the arbitrary stored longitude of a pole vertex, or the +/-pi tie on
+    # an edge over a pole, never seeds or extends the interval. The walk
+    # revisits its first vertex only when there is no cut, so that the
+    # closing edge is unwrapped too.
+    first = max(0, pole_cut)
+    lon_min = lon_max = last_lon = unwrapped = 0.0
+    seeded = False  # set at the first vertex that has a longitude
+    for j in range(n + (pole_cut < 0)):
+        ib = nodes_idx[(first + j) % n]
+        if math.hypot(node_x[ib], node_y[ib]) <= _POLE_TOL:
+            continue  # pole vertex: no longitude
+        lon = math.atan2(node_y[ib], node_x[ib])
+        if seeded:
+            delta = lon - last_lon
+            if delta > math.pi:
+                delta -= 2 * math.pi
+            elif delta < -math.pi:
+                delta += 2 * math.pi
+            unwrapped += delta
+            lon_min, lon_max = min(lon_min, unwrapped), max(lon_max, unwrapped)
+        else:
+            lon_min = lon_max = unwrapped = lon
+            seeded = True
+        last_lon = lon
+    if not seeded:
+        # Degenerate ring with every vertex at a pole: no longitude at all.
+        return lat_min, lat_max, 0.0, 2 * math.pi
+
+    # Step 4: only a ring spanning at least half a turn can enclose a pole.
+    # This screen works for large faces too, regardless of vertex latitudes.
+    if lon_max - lon_min >= math.pi - _LON_SPAN_TOL:
+        north = _classify_polygon_nodes(_NORTH_POLE, nodes_idx, node_x, node_y, node_z)
+        south = _classify_polygon_nodes(_SOUTH_POLE, nodes_idx, node_x, node_y, node_z)
+        if north != _LOC_OUTSIDE:
+            lat_max = math.pi / 2
+        if south != _LOC_OUTSIDE:
+            lat_min = -math.pi / 2
+        if north == _LOC_INSIDE or south == _LOC_INSIDE:
+            return lat_min, lat_max, 0.0, 2 * math.pi
+    if lon_max - lon_min >= 2 * math.pi:
+        return lat_min, lat_max, 0.0, 2 * math.pi
+    return lat_min, lat_max, lon_min % (2 * math.pi), lon_max % (2 * math.pi)
 
 
 @parallel_njit
@@ -477,6 +534,7 @@ def _face_bounds_lon_degrees(bounds):
 @parallel_njit
 def _faces_with_nodes_within_box(
     face_node_connectivity,
+    n_nodes_per_face,
     node_lon,
     node_lat,
     lon_min,
@@ -490,7 +548,10 @@ def _faces_with_nodes_within_box(
     condition for the bounds to lie inside the box: it screens candidates
     for :func:`_construct_face_bounds_array_gca` without missing any face that
     the exact test on bounds keeps. Longitudes are normalized to
-    ``[-180, 180)`` as the bounds are.
+    ``[-180, 180)`` as the bounds are. The one exception to "bounds contain
+    every node" is a node at a pole: :func:`_gca_face_bounds` ignores its
+    stored longitude, which is arbitrary there, so the screen must ignore it
+    too or it would drop faces whose bounds do lie in the box.
 
     ``lon_min > lon_max`` is a box that crosses the antimeridian, as in
     :func:`~uxarray.grid.intersections.faces_within_lon_bounds`. Such a box
@@ -514,15 +575,14 @@ def _faces_with_nodes_within_box(
 
     for face_idx in prange(n_face):
         inside = True
-        for node in face_node_connectivity[face_idx]:
-            if node == INT_FILL_VALUE:
-                continue
+        for i in range(n_nodes_per_face[face_idx]):
+            node = face_node_connectivity[face_idx, i]
             lat = node_lat[node]
             if lat < lat_min or lat > lat_max:
                 inside = False
                 break
-            if abs(lat) == 90.0:
-                continue  # a pole vertex has no longitude to screen
+            if abs(lat) >= _POLE_LAT_DEG:
+                continue  # pole vertex: same criterion as _gca_face_bounds
             lon = (node_lon[node] + 180.0) % 360.0 - 180.0
             if crosses_antimeridian:
                 # outside only in the gap between the two intervals

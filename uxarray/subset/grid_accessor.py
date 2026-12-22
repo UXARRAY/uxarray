@@ -452,6 +452,7 @@ def _faces_in_bounding_box(uxgrid, lon_bounds, lat_bounds):
     candidates = np.flatnonzero(
         _faces_with_nodes_within_box(
             face_node_connectivity,
+            n_nodes_per_face,
             node_lon,
             node_lat,
             float(lon_bounds[0]),

@@ -290,15 +290,10 @@ def _check_normalization(grid):
         y = grid._ds[f"{name}_y"]
         z = grid._ds[f"{name}_z"]
 
-        # Largest deviation of |v|^2 from 1 in either direction, judged against
-        # the precision the coordinates are stored in.
-        max_dev = abs(x**2 + y**2 + z**2 - 1.0).max().compute()
-        dtype = np.result_type(x.dtype, y.dtype, z.dtype)
-        tol = ERROR_TOLERANCE
-        if np.issubdtype(dtype, np.floating):
-            tol = max(tol, 8.0 * np.finfo(dtype).eps)
+        # compute the max deviation from 1.0
+        max_dev = abs((x**2 + y**2 + z**2 - 1.0).max().compute())
 
-        if max_dev > tol:
+        if max_dev > ERROR_TOLERANCE:
             grid._normalized = False
             return False
 

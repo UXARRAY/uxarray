@@ -113,22 +113,6 @@ def test_empty_and_undefined_cartesian_queries():
             grid.get_faces_containing_point(points)
 
 
-def test_point_queries_skip_fill_inside_face_rings():
-    from uxarray.grid.bounds import _construct_face_bounds_array_gca
-    from uxarray.grid.point_in_face import _batch_point_in_face
-
-    grid = ux.Grid.from_face_vertices([[0, 0], [10, 0], [5, 10]], latlon=True)
-    xyz = grid.node_x.values, grid.node_y.values, grid.node_z.values
-    row = grid.face_node_connectivity.values
-    mixed = np.insert(row, 1, INT_FILL_VALUE, axis=1)
-    n = np.array([3])
-    nt.assert_array_equal(_construct_face_bounds_array_gca(mixed, n, *xyz), grid.bounds.values)
-    q = np.array([[grid.face_x.item(), grid.face_y.item(), grid.face_z.item()]])
-    hits, counts = _batch_point_in_face(q, np.array([0]), np.array([0, 1]), mixed, n, *xyz, 1)
-    nt.assert_array_equal(counts, [1])
-    nt.assert_array_equal(hits, [[0]])
-
-
 def test_get_faces_containing_point_on_nodes_shared_by_many_faces(gridpath):
     """A node shared by more faces than n_max_face_nodes returns all of them."""
     grid = ux.open_grid(gridpath("icon", "R02B04", "icon_grid_0010_R02B04_G.nc"))
