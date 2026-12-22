@@ -250,7 +250,7 @@ def test_weighted_mean_doesnt_care_about_dim_order():
     order0_result = arr.weighted_mean()
     order1_result = arr.transpose('n_face', 'time').weighted_mean()
     assert order0_result.dims == ('time',) == order1_result.dims
-    np.allclose(order0_result, order1_result, atol=0, rtol=1e-13)
+    assert np.allclose(order0_result, order1_result, atol=0, rtol=1e-13)
     # ensure correctness even if two dims have same size:
     n_time = arr.sizes['time']
     sliced = arr.isel(n_face=slice(n_time))
@@ -258,4 +258,63 @@ def test_weighted_mean_doesnt_care_about_dim_order():
     order0_result = sliced.weighted_mean()
     order1_result = sliced.transpose('n_face', 'time').weighted_mean()
     assert order0_result.dims == ('time',) == order1_result.dims
-    np.allclose(order0_result, order1_result, atol=0, rtol=1e-13)
+    assert np.allclose(order0_result, order1_result, atol=0, rtol=1e-13)
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_weighted_mean_nan_counts_toward_total_weight(chunked, transpose):
+    """NaN data or weights add nothing to the weighted sum but their weights
+    still count toward the total, the skipna sum of ``data * weights``."""
+    arr = ux.tutorial.open_dataset("outCSne30-timeseries")['psi']
+    values = arr.values.copy()
+    rng = np.random.default_rng(0)
+    values[rng.random(values.shape) < 0.1] = np.nan
+    values[0] = np.nan   # a time step with no valid face at all
+    arr = arr.copy(data=values)
+    weights = rng.random(arr.sizes['n_face'])
+    weights[::7] = np.nan
+
+    if transpose:
+        arr = arr.transpose('n_face', 'time')
+    if chunked:
+        arr = arr.chunk(n_face=1000)
+
+    areas = arr.uxgrid.face_areas.values
+    expected_area = np.nansum(values * areas, axis=1) / areas.sum()
+    expected_weights = np.nansum(values * weights, axis=1) / np.nansum(weights)
+
+    result_area = arr.weighted_mean()
+    result_weights = arr.weighted_mean(weights=weights)
+    assert (result_area.chunks is not None) == chunked
+    assert result_area.dims == ('time',)
+    nt.assert_allclose(result_area.values, expected_area, rtol=1e-12)
+    nt.assert_allclose(result_weights.values, expected_weights, rtol=1e-12)
+    assert result_area.values[0] == 0
+
+
+def test_weighted_mean_holds_no_product_of_data_and_weights():
+    """The multiply is fused into the reduction, so eager input is never
+    copied, nor upcast from float32, at the size of the data."""
+    import tracemalloc
+
+    arr = ux.tutorial.open_dataset("outCSne30-timeseries")['psi']
+    n_face = arr.sizes['n_face']
+    stacked = ux.UxDataArray(
+        np.broadcast_to(arr.values[0].astype(np.float32), (200, n_face)).copy(),
+        dims=('time', 'n_face'), uxgrid=arr.uxgrid,
+    )
+    _ = stacked.uxgrid.face_areas   # computed and cached ahead of measuring
+
+    tracemalloc.start()
+    try:
+        result = stacked.weighted_mean()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    expected = (stacked.values.astype(np.float64) @ arr.uxgrid.face_areas.values
+                / arr.uxgrid.face_areas.values.sum())
+    nt.assert_allclose(result.values, expected, rtol=1e-6)
+    # the former (data * weights).sum() held a float64 product of the input
+    assert peak < stacked.nbytes / 4
