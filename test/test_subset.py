@@ -288,7 +288,7 @@ def test_empty_subset(gridpath, datasetpath):
         ("latitude_interval", {"lats": out_of_bounds_lat}),
         # nothing for nearest_neighbor because nearest_neighbor result is never empty.
     ]
-    for obj, type in [(arr, ux.UxDataArray), (arr.uxgrid, ux.Grid)]:
+    for obj, type in [(uxds, ux.UxDataset), (arr, ux.UxDataArray), (arr.uxgrid, ux.Grid)]:
         for method, kwargs in _method_kwarg_examples:
             res = getattr(obj.subset, method)(**kwargs)
             assert isinstance(res, type)
