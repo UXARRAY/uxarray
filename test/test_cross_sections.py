@@ -22,8 +22,7 @@ def test_constant_lat_subset_grid(gridpath):
     grid_all_four = uxgrid.subset.constant_latitude(lat=0.0)
     assert grid_all_four.n_face == 4
 
-    with pytest.raises(ValueError):
-        uxgrid.subset.constant_latitude(lat=10.0)
+    assert uxgrid.subset.constant_latitude(lat=10.0).sizes["n_face"] == 0
 
 def test_constant_lon_subset_grid(gridpath):
     uxgrid = ux.open_grid(gridpath("ugrid", "quad-hexagon", "grid.nc"))
@@ -34,8 +33,7 @@ def test_constant_lon_subset_grid(gridpath):
     grid_right_two = uxgrid.subset.constant_longitude(lon=0.2)
     assert grid_right_two.n_face == 2
 
-    with pytest.raises(ValueError):
-        uxgrid.subset.constant_longitude(lon=10.0)
+    assert uxgrid.subset.constant_longitude(lon=10.0).sizes["n_face"] == 0
 
 def test_constant_lat_subset_uxds(gridpath, datasetpath):
     uxds = ux.open_dataset(gridpath("ugrid", "quad-hexagon", "grid.nc"), datasetpath("ugrid", "quad-hexagon", "data.nc"))
