@@ -71,7 +71,8 @@ def test_quad_hex_edge_centered(gridpath, test_data_dir):
     # compute the weighted mean
     result = uxds['random_data_edge'].weighted_mean()
 
-    nt.assert_equal(result, expected_weighted_mean)
+    # weighted_mean sums in a different order than numpy, so allow rounding
+    nt.assert_allclose(result.values, expected_weighted_mean.values, rtol=1e-12)
 
     # check can compute weighted mean from UxDataset too:
     result_ds = uxds.weighted_mean()
@@ -186,13 +187,13 @@ def test_weighted_mean_if_provided_weights():
         for weights in [weights_nparr, weights_list, weights_da]:
             weighted_mean = arr.weighted_mean(weights=weights)
             assert weighted_mean.ndim == 0   # arr is 1D; now no dims remain.
-            nt.assert_equal(weighted_mean.item(), expected_weighted_mean)
+            nt.assert_allclose(weighted_mean.item(), expected_weighted_mean, rtol=1e-12)
         # repeat checks but for UxDataset:
         for weights in [weights_nparr, weights_list, weights_da]:
             weighted_mean_ds = ds.weighted_mean(weights=weights)
             weighted_mean = weighted_mean_ds.to_dataarray('variable').isel(variable=0)
             assert weighted_mean.ndim == 0
-            nt.assert_equal(weighted_mean.item(), expected_weighted_mean)
+            nt.assert_allclose(weighted_mean.item(), expected_weighted_mean, rtol=1e-12)
         ## special cases for xr.DataArray and/or chunked weights:
         # wrong dim --> need to crash.
         weights_da_wrongdim = xr.DataArray(weights_nparr, dims=['wrongdim'])
