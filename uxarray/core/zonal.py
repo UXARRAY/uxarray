@@ -1,5 +1,4 @@
 import numpy as np
-import xarray as xr
 from numba import njit
 
 from uxarray.errors import DimensionError
@@ -39,7 +38,7 @@ def _compute_non_conservative_zonal_mean(uxda, latitudes, use_robust_weights=Fal
     operator, valid = _build_zonal_line_operator(
         uxda.uxgrid, latitudes, use_robust_weights
     )
-    return _apply_face_operator(uxda, operator, valid, "latitudes", result_dtype)
+    return _apply_face_operator(uxda, operator, valid, result_dtype)
 
 
 def _build_zonal_line_operator(uxgrid, latitudes, use_robust_weights=False):
@@ -141,13 +140,15 @@ def _build_zonal_line_operator(uxgrid, latitudes, use_robust_weights=False):
     return operator, valid
 
 
-def _apply_face_operator(uxda, operator, valid, out_dim, out_dtype):
+def _apply_face_operator(uxda, operator, valid, out_dtype):
     """Apply a sparse ``(n_out, n_face)`` operator to ``uxda`` along ``n_face``.
 
-    A single ``apply_ufunc`` call, so a dask-backed input gets a fixed number
-    of graph layers however many rows the operator has. ``n_face`` is the
-    contracted axis and is kept in one chunk; the other dims (e.g. ``time``,
-    ``lev``) keep their chunks and are the parallel axes.
+    Each block is contracted on its own by a CSR kernel that reads the input in
+    place, so no block is copied, transposed or upcast. For dask input every
+    ``n_face`` chunk gives a partial result for the columns it holds, and the
+    partials are summed, so ``n_face`` is never merged into one chunk and the
+    peak memory follows the input chunk size. The graph has a fixed number of
+    layers however many rows the operator has.
 
     Parameters
     ----------
@@ -155,40 +156,119 @@ def _apply_face_operator(uxda, operator, valid, out_dim, out_dtype):
     operator : scipy.sparse.csr_array, shape (n_out, n_face)
     valid : numpy.ndarray of bool, shape (n_out,)
         Rows to keep; the result is NaN where this is False.
-    out_dim : str
-        Name of the output dimension that replaces ``n_face``.
     out_dtype : numpy.dtype
 
     Returns
     -------
     result : numpy.ndarray or dask.array.Array
-        ``uxda``'s data with ``n_face`` replaced, in place, by ``out_dim``.
+        ``uxda``'s data with ``n_face`` replaced, in place, by the ``n_out``
+        operator rows.
     """
-    variable = uxda.variable
-    if variable.chunks is not None:
-        variable = variable.chunk({"n_face": -1})
+    import dask.array as da
 
-    result = xr.apply_ufunc(
-        _apply_operator_kernel,
-        variable,
-        input_core_dims=[["n_face"]],
-        output_core_dims=[[out_dim]],
-        kwargs={"operator": operator, "valid": valid, "out_dtype": out_dtype},
-        dask="parallelized",
-        output_dtypes=[out_dtype],
-        dask_gufunc_kwargs={"output_sizes": {out_dim: operator.shape[0]}},
+    face_axis = uxda.get_axis_num("n_face")
+    n_out = operator.shape[0]
+    acc_dtype = np.result_type(uxda.dtype, np.float64)
+
+    if not isinstance(uxda.data, da.Array):
+        values = np.moveaxis(np.asarray(uxda.data), face_axis, -1)
+        result = _apply_block(values, operator, valid, acc_dtype, out_dtype)
+        return np.moveaxis(result, -1, face_axis)
+
+    values = da.moveaxis(uxda.data, face_axis, -1)
+    face_chunks = values.chunks[-1]
+
+    if len(face_chunks) == 1:
+        result = values.map_blocks(
+            _apply_block,
+            operator=operator,
+            valid=valid,
+            acc_dtype=acc_dtype,
+            out_dtype=out_dtype,
+            chunks=values.chunks[:-1] + ((n_out,),),
+            dtype=out_dtype,
+        )
+        return da.moveaxis(result, -1, face_axis)
+
+    # One partial per n_face chunk, stacked on a new axis of length 1 per chunk.
+    face_offsets = np.cumsum((0,) + face_chunks)
+    partials = values.map_blocks(
+        _partial_block,
+        operator=operator,
+        face_offsets=face_offsets,
+        acc_dtype=acc_dtype,
+        chunks=values.chunks[:-1] + ((1,) * len(face_chunks), (n_out,)),
+        new_axis=values.ndim,
+        dtype=acc_dtype,
+        meta=np.empty((0,) * (values.ndim + 1), dtype=acc_dtype),
     )
+    result = partials.sum(axis=-2).map_blocks(
+        _finish_block, valid=valid, out_dtype=out_dtype, dtype=out_dtype
+    )
+    return da.moveaxis(result, -1, face_axis)
 
-    dims = [out_dim if dim == "n_face" else dim for dim in uxda.dims]
-    return result.transpose(*dims).data
+
+def _apply_block(block, operator, valid, acc_dtype, out_dtype):
+    """Apply the whole operator to a block that holds every face."""
+    return _finish_block(_apply_csr_block(block, operator, acc_dtype), valid, out_dtype)
 
 
-def _apply_operator_kernel(values, operator, valid, out_dtype):
-    """Apply ``operator`` along the trailing axis of ``values`` (one block)."""
-    flat = values.reshape(-1, values.shape[-1])
-    out = np.asarray((operator @ flat.T).T, dtype=out_dtype)
-    out[:, ~valid] = np.nan
-    return out.reshape(values.shape[:-1] + (operator.shape[0],))
+def _partial_block(block, operator, face_offsets, acc_dtype, block_info=None):
+    """Contract one dask block with the operator columns it holds."""
+    chunk = block_info[0]["chunk-location"][-1]
+    columns = operator[:, face_offsets[chunk] : face_offsets[chunk + 1]]
+    return _apply_csr_block(block, columns, acc_dtype)[..., np.newaxis, :]
+
+
+def _finish_block(partial, valid, out_dtype):
+    """Blank invalid rows and cast to the output dtype."""
+    out = partial.astype(out_dtype)
+    out[..., ~valid] = np.nan
+    return out
+
+
+def _apply_csr_block(values, operator, acc_dtype):
+    """Apply a CSR operator along the trailing axis of ``values``.
+
+    Explicit zero weights are kept, so a NaN in a face that only touches a row
+    still makes that row NaN (``0 * NaN`` is NaN).
+    """
+    squeeze = values.ndim == 1
+    if squeeze:
+        values = values[np.newaxis]
+    out = np.zeros(values.shape[:-1] + (operator.shape[0],), dtype=acc_dtype)
+    # Loop over all but the last two axes so no block is reshaped (a copy
+    # when it is not contiguous).
+    for index in np.ndindex(values.shape[:-2]):
+        x = values[index]
+        # Walk the faces in memory order: along the lead axis when n_face is
+        # the outer axis in memory, along the faces otherwise.
+        lead_inner = x.shape[0] > 1 and abs(x.strides[0]) < abs(x.strides[1])
+        _csr_matmul(
+            x, operator.indptr, operator.indices, operator.data, out[index], lead_inner
+        )
+    return out[0] if squeeze else out
+
+
+@njit(cache=True)
+def _csr_matmul(x, indptr, indices, weights, out, lead_inner):
+    """``out[t, i] = sum_k weights[k] * x[t, indices[k]]`` over row ``i``."""
+    n_lead = x.shape[0]
+    n_out = indptr.size - 1
+    if lead_inner:
+        for i in range(n_out):
+            for k in range(indptr[i], indptr[i + 1]):
+                w = weights[k]
+                f = indices[k]
+                for t in range(n_lead):
+                    out[t, i] += w * x[t, f]
+    else:
+        for t in range(n_lead):
+            for i in range(n_out):
+                acc = out[t, i]
+                for k in range(indptr[i], indptr[i + 1]):
+                    acc += weights[k] * x[t, indices[k]]
+                out[t, i] = acc
 
 
 @njit(cache=True)
