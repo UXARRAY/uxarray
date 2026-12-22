@@ -165,6 +165,36 @@ def _get_lonlat_rad_face_edge_nodes_testcase_helper_latlon_bounds_latlonface(fac
     return lonlat_coordinates
 
 
+def _bounds_from_face_edges(face_edges_cart, face_edges_lonlat, **kwargs):
+    """Call _construct_face_bounds using face-edge arrays as input,
+    similar to the old _construct_face_bounds interface from before solving issue #1896.
+    Old tests use this function; newer tests should prefer the new interface instead.
+
+    face_edges_cart : np.ndarray, shape (n_edges, 2, 3)
+        Cartesian (x, y, z) of each edge's (start, end) nodes.
+    face_edges_lonlat : np.ndarray, shape (n_edges, 2, 2)
+        (lon, lat) in radians of each edge's (start, end) nodes.
+    **kwargs
+        Passed to _construct_face_bounds (is_latlonface, is_GCA_list).
+    """
+    # Edge i goes from node i to node i+1, so this helper passes
+    # node i = face_edges[i, 0] to _construct_face_bounds.
+    start_xyz = face_edges_cart[:, 0]
+    start_lonlat = face_edges_lonlat[:, 0]
+    # Column slices like start_xyz[:, 0] are strided (non-contiguous) views. Numba accepts these,
+    # but compiles a separate specialization of _construct_face_bounds for non-contiguous arrays.
+    # Making them contiguous ensures the tests exercise the same compiled code used in production.
+    return _construct_face_bounds(
+        np.arange(len(face_edges_cart)),
+        np.ascontiguousarray(start_xyz[:, 0]),
+        np.ascontiguousarray(start_xyz[:, 1]),
+        np.ascontiguousarray(start_xyz[:, 2]),
+        np.ascontiguousarray(start_lonlat[:, 0]),
+        np.ascontiguousarray(start_lonlat[:, 1]),
+        **kwargs,
+    )
+
+
 def test_populate_bounds_antimeridian_latlon_bounds_gca():
     vertices_lonlat = [[350, 60.0], [350, 10.0], [50.0, 10.0], [50.0, 60.0]]
     vertices_lonlat = np.array(vertices_lonlat)
@@ -189,7 +219,7 @@ def test_populate_bounds_antimeridian_latlon_bounds_gca():
         grid.edge_node_connectivity.values, grid.node_lon.values,
         grid.node_lat.values)
     expected_bounds = np.array([[lat_min, lat_max], [lon_min, lon_max]])
-    bounds = _construct_face_bounds(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat)
+    bounds = _bounds_from_face_edges(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat)
     np.testing.assert_allclose(bounds, expected_bounds, atol=ERROR_TOLERANCE)
 
 
@@ -204,7 +234,7 @@ def test_populate_bounds_near_pole2_latlon_bounds_gca():
     face_edges_lonlat = np.array(
         [[_xyz_to_lonlat_rad(*edge[0]), _xyz_to_lonlat_rad(*edge[1])] for edge in face_edges_cart])
 
-    bounds = _construct_face_bounds(face_edges_cart, face_edges_lonlat)
+    bounds = _bounds_from_face_edges(face_edges_cart, face_edges_lonlat)
     expected_bounds = np.array([[-1.20427718, -1.14935491], [6.147497, 4.960524e-16]])
     np.testing.assert_allclose(bounds, expected_bounds, atol=ERROR_TOLERANCE)
 
@@ -232,7 +262,7 @@ def test_populate_bounds_node_on_pole_latlon_bounds_gca():
         grid.edge_node_connectivity.values, grid.node_lon.values,
         grid.node_lat.values)
     expected_bounds = np.array([[lat_min, lat_max], [lon_min, lon_max]])
-    bounds = _construct_face_bounds(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat)
+    bounds = _bounds_from_face_edges(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat)
     np.testing.assert_allclose(bounds, expected_bounds, atol=ERROR_TOLERANCE)
 
 
@@ -259,7 +289,7 @@ def test_populate_bounds_edge_over_pole_latlon_bounds_gca():
         grid.edge_node_connectivity.values, grid.node_lon.values,
         grid.node_lat.values)
     expected_bounds = np.array([[lat_min, lat_max], [lon_min, lon_max]])
-    bounds = _construct_face_bounds(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat)
+    bounds = _bounds_from_face_edges(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat)
     np.testing.assert_allclose(bounds, expected_bounds, atol=ERROR_TOLERANCE)
 
 
@@ -286,7 +316,7 @@ def test_populate_bounds_pole_inside_latlon_bounds_gca():
         grid.edge_node_connectivity.values, grid.node_lon.values,
         grid.node_lat.values)
     expected_bounds = np.array([[lat_min, lat_max], [lon_min, lon_max]])
-    bounds = _construct_face_bounds(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat)
+    bounds = _bounds_from_face_edges(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat)
     np.testing.assert_allclose(bounds, expected_bounds, atol=ERROR_TOLERANCE)
 
 
@@ -311,8 +341,8 @@ def test_populate_bounds_node_on_pole_latlon_bounds_gca_list():
         grid.edge_node_connectivity.values, grid.node_lon.values,
         grid.node_lat.values)
     expected_bounds = np.array([[lat_min, lat_max], [lon_min, lon_max]])
-    bounds = _construct_face_bounds(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
-                                    is_GCA_list=[True, False, True, False])
+    bounds = _bounds_from_face_edges(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
+                                     is_GCA_list=[True, False, True, False])
     np.testing.assert_allclose(bounds, expected_bounds, atol=ERROR_TOLERANCE)
 
 
@@ -336,8 +366,8 @@ def test_populate_bounds_node_on_pole_latlon_bounds_latlonface():
         grid.edge_node_connectivity.values, grid.node_lon.values,
         grid.node_lat.values)
     expected_bounds = np.array([[lat_min, lat_max], [lon_min, lon_max]])
-    bounds = _construct_face_bounds(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
-                                    is_latlonface=True)
+    bounds = _bounds_from_face_edges(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
+                                     is_latlonface=True)
     np.testing.assert_allclose(bounds, expected_bounds, atol=ERROR_TOLERANCE)
 
 
@@ -362,8 +392,8 @@ def test_populate_bounds_edge_over_pole_latlon_bounds_gca_list():
         grid.edge_node_connectivity.values, grid.node_lon.values,
         grid.node_lat.values)
     expected_bounds = np.array([[lat_min, lat_max], [lon_min, lon_max]])
-    bounds = _construct_face_bounds(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
-                                    is_GCA_list=[True, False, True, False])
+    bounds = _bounds_from_face_edges(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
+                                     is_GCA_list=[True, False, True, False])
     np.testing.assert_allclose(bounds, expected_bounds, atol=ERROR_TOLERANCE)
 
 
@@ -388,8 +418,8 @@ def test_populate_bounds_edge_over_pole_latlon_bounds_latlonface():
         grid.edge_node_connectivity.values, grid.node_lon.values,
         grid.node_lat.values)
     expected_bounds = np.array([[lat_min, lat_max], [lon_min, lon_max]])
-    bounds = _construct_face_bounds(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
-                                    is_latlonface=True)
+    bounds = _bounds_from_face_edges(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
+                                     is_latlonface=True)
     np.testing.assert_allclose(bounds, expected_bounds, atol=ERROR_TOLERANCE)
 
 
@@ -413,8 +443,8 @@ def test_populate_bounds_pole_inside_latlon_bounds_gca_list():
         grid.edge_node_connectivity.values, grid.node_lon.values,
         grid.node_lat.values)
     expected_bounds = np.array([[lat_min, lat_max], [lon_min, lon_max]])
-    bounds = _construct_face_bounds(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
-                                    is_GCA_list=[True, True, True, True])
+    bounds = _bounds_from_face_edges(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
+                                     is_GCA_list=[True, True, True, True])
     np.testing.assert_allclose(bounds, expected_bounds, atol=ERROR_TOLERANCE)
 
 
@@ -438,8 +468,8 @@ def test_populate_bounds_pole_inside_latlon_bounds_latlonface():
         grid.edge_node_connectivity.values, grid.node_lon.values,
         grid.node_lat.values)
     expected_bounds = np.array([[lat_min, lat_max], [lon_min, lon_max]])
-    bounds = _construct_face_bounds(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
-                                    is_latlonface=True)
+    bounds = _bounds_from_face_edges(face_edges_connectivity_cartesian, face_edges_connectivity_lonlat,
+                                     is_latlonface=True)
     np.testing.assert_allclose(bounds, expected_bounds, atol=ERROR_TOLERANCE)
 
 from uxarray.grid.bounds import _populate_face_bounds

@@ -6,7 +6,7 @@ import uxarray as ux
 from uxarray.constants import ERROR_TOLERANCE, INT_FILL_VALUE
 from uxarray.grid.coordinates import _lonlat_rad_to_xyz, _normalize_xyz, _xyz_to_lonlat_rad
 from uxarray.grid.arcs import extreme_gca_z
-from uxarray.grid.bounds import _get_latlonbox_width, insert_pt_in_latlonbox
+from uxarray.grid.bounds import _get_lon_width, insert_pt_in_latlonbox
 from uxarray.grid.geometry import _pole_point_inside_polygon_cartesian
 
 
@@ -230,13 +230,11 @@ def test_extreme_gca_latitude_min():
     assert np.isclose(min_latitude, expected_min_latitude, atol=ERROR_TOLERANCE)
 
 
-def test_get_latlonbox_width():
-    gca_latlon = np.array([[0.0, 0.0], [0.0, 3.0]])
-    width = _get_latlonbox_width(gca_latlon)
+def test_get_lon_width():
+    width = _get_lon_width(0.0, 3.0)
     assert width == 3.0
 
-    gca_latlon = np.array([[0.0, 0.0], [2 * np.pi - 1.0, 1.0]])
-    width = _get_latlonbox_width(gca_latlon)
+    width = _get_lon_width(2 * np.pi - 1.0, 1.0)
     assert width == 2.0
 
 
