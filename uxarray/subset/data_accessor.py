@@ -155,7 +155,7 @@ class DataSubsetAccessor:
             if not obj._face_centered():
                 raise DataCenteringError(
                     f"{methodname} expects face-centered data; got data with data_mapping={obj.data_mapping!r} "
-                    "(with sizes={dict(**obj.sizes)}). Consider running "
+                    f"(with sizes={dict(**obj.sizes)}). Consider running "
                     "``UxDataArray.topological_mean(destination='face')`` to aggregate the data onto faces."
                 )
         elif isinstance(obj, UxDataset):
@@ -189,8 +189,6 @@ class DataSubsetAccessor:
         ------
         DataCenteringError (subclass of ValueError)
             If the data variable is not face-centered.
-        ValueError
-            If no intersections are found at the specified latitude.
 
         Examples
         --------
@@ -277,11 +275,6 @@ class DataSubsetAccessor:
             A subset of the original data, containing only the faces that intersect
             with the specified latitude interval.
 
-        Raises
-        ------
-        ValueError
-            If no faces are found within the specified latitude interval.
-
         Examples
         --------
         >>> # Extract data between 30°S and 30°N latitude
@@ -318,11 +311,6 @@ class DataSubsetAccessor:
         uxarray.UxDataArray or uxarray.UxDataset
             A subset of the original data, containing only the faces that intersect
             with the specified longitude interval.
-
-        Raises
-        ------
-        ValueError
-            If no faces are found within the specified longitude interval.
 
         Examples
         --------

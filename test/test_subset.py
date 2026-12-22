@@ -269,23 +269,31 @@ def test_empty_subset(gridpath, datasetpath):
     uxds = ux.open_dataset(gridpath("ugrid", "quad-hexagon", "grid.nc"), datasetpath("ugrid", "quad-hexagon", "data.nc"))
     arr = uxds['t2m']
     min_lon = arr.uxgrid.face_lon.min().item()
-    definitely_out_of_bounds = (min_lon - 10, min_lon - 5)
-    # mostly just want to ensure this doesn't crash:
-    res = arr.subset.bounding_box(lon_bounds=definitely_out_of_bounds, lat_bounds=(-10, 10))
+    out_of_bounds_lon = (min_lon - 10, min_lon - 5)
+    # directly spot check one method explicitly, for easier debugging in case of crash:
+    res = arr.subset.bounding_box(lon_bounds=out_of_bounds_lon, lat_bounds=(-10, 10))
     assert isinstance(res, ux.UxDataArray)
     assert res.size == 0
     # should still have all the same dim names even if resulting subset is empty:
     assert set(res.dims) == set(arr.dims)
-    # spot check constant_longitude behaves the same way:
-    res = arr.subset.constant_longitude(lon=definitely_out_of_bounds[0])
-    assert isinstance(res, ux.UxDataArray)
-    assert res.size == 0
-    assert set(res.dims) == set(arr.dims)
-    # spot check bounding_circle behaves the same way:
-    res = arr.subset.bounding_circle(center_coord=(definitely_out_of_bounds[0], 0), r=2.0)
-    assert isinstance(res, ux.UxDataArray)
-    assert res.size == 0
-    assert set(res.dims) == set(arr.dims)
+    # more comprehensive loop across other methods:
+    min_lat = arr.uxgrid.face_lat.min().item()
+    out_of_bounds_lat = (min_lat - 10, min_lat - 5)
+    _method_kwarg_examples = [
+        ("bounding_box", {"lon_bounds": out_of_bounds_lon, "lat_bounds": out_of_bounds_lat}),
+        ("bounding_circle", {"center_coord": (out_of_bounds_lon[0], 0), "r": 2.0}),
+        ("constant_longitude", {"lon": out_of_bounds_lon[0]}),
+        ("constant_latitude", {"lat": out_of_bounds_lat[0]}),
+        ("longitude_interval", {"lons": out_of_bounds_lon}),
+        ("latitude_interval", {"lats": out_of_bounds_lat}),
+        # nothing for nearest_neighbor because nearest_neighbor result is never empty.
+    ]
+    for obj, type in [(arr, ux.UxDataArray), (arr.uxgrid, ux.Grid)]:
+        for method, kwargs in _method_kwarg_examples:
+            res = getattr(obj.subset, method)(**kwargs)
+            assert isinstance(res, type)
+            assert res.sizes["n_face"] == 0
+            assert set(res.dims) == set(obj.dims)
 
 
 @pytest.mark.parametrize("sel", [{"meshLayers": 0, "time": 0}, {"time": 0}, {}])

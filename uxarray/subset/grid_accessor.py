@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -172,11 +173,6 @@ class GridSubsetAccessor:
         tuple[uxarray.Grid, numpy.ndarray], optional
             If return_face_indices=True, returns a tuple of (grid_subset, face_indices)
 
-        Raises
-        ------
-        ValueError
-            If no intersections are found at the specified latitude.
-
         Examples
         --------
         >>> # Extract grid at 25° latitude
@@ -195,9 +191,6 @@ class GridSubsetAccessor:
         faces = self.uxgrid.get_faces_at_constant_latitude(
             lat,
         )
-
-        if len(faces) == 0:
-            raise ValueError(f"No intersections found at lat={lat}.")
 
         grid_at_constant_lat = self.uxgrid.isel(
             n_face=faces, inverse_indices=inverse_indices
@@ -239,11 +232,6 @@ class GridSubsetAccessor:
         tuple[uxarray.Grid, numpy.ndarray], optional
             If return_face_indices=True, returns a tuple of (grid_subset, face_indices)
 
-        Raises
-        ------
-        ValueError
-            If no intersections are found at the specified longitude.
-
         Examples
         --------
         >>> # Extract grid at 0° longitude (Prime Meridian)
@@ -261,9 +249,6 @@ class GridSubsetAccessor:
         faces = self.uxgrid.get_faces_at_constant_longitude(
             lon,
         )
-
-        if len(faces) == 0:
-            raise ValueError(f"No intersections found at lon={lon}")
 
         grid_at_constant_lon = self.uxgrid.isel(
             n_face=faces, inverse_indices=inverse_indices
@@ -303,11 +288,6 @@ class GridSubsetAccessor:
             A subset of the original grid containing only the faces that are within a specified latitude interval.
         tuple[uxarray.Grid, numpy.ndarray], optional
             If return_face_indices=True, returns a tuple of (grid_subset, face_indices)
-
-        Raises
-        ------
-        ValueError
-            If no faces are found within the specified latitude interval.
 
         Examples
         --------
@@ -363,11 +343,6 @@ class GridSubsetAccessor:
         tuple[uxarray.Grid, numpy.ndarray], optional
             If return_face_indices=True, returns a tuple of (grid_subset, face_indices)
 
-        Raises
-        ------
-        ValueError
-            If no faces are found within the specified longitude interval.
-
         Examples
         --------
         >>> # Extract grid between 0° and 45° longitude
@@ -392,6 +367,42 @@ class GridSubsetAccessor:
             return grid_between_lons, faces
         else:
             return grid_between_lons
+
+    def constant_latitude_interval(
+        self,
+        lats: tuple[float, float],
+        return_face_indices: bool = False,
+        inverse_indices: list[str] | set[str] | bool = False,
+    ):
+        """Deprecated form of ``latitude_interval``. Use ``latitude_interval`` instead."""
+        warnings.warn(
+            "Grid.subset.constant_latitude_interval was deprecated "
+            "in December 2026 and may be removed in a future release. Use latitude_interval instead.",
+            FutureWarning,
+        )
+        return self.latitude_interval(
+            lats,
+            return_face_indices=return_face_indices,
+            inverse_indices=inverse_indices,
+        )
+
+    def constant_longitude_interval(
+        self,
+        lons: tuple[float, float],
+        return_face_indices: bool = False,
+        inverse_indices: list[str] | set[str] | bool = False,
+    ):
+        """Deprecated form of ``longitude_interval``. Use ``longitude_interval`` instead."""
+        warnings.warn(
+            "Grid.subset.constant_longitude_interval was deprecated "
+            "in December 2026 and may be removed in a future release. Use longitude_interval instead.",
+            FutureWarning,
+        )
+        return self.longitude_interval(
+            lons,
+            return_face_indices=return_face_indices,
+            inverse_indices=inverse_indices,
+        )
 
     def _get_tree(self, coords, tree_type):
         """Internal helper for obtaining the desired KDTree or BallTree."""
