@@ -290,10 +290,21 @@ def _check_normalization(grid):
         y = grid._ds[f"{name}_y"]
         z = grid._ds[f"{name}_z"]
 
-        # compute the max deviation from 1.0
-        max_dev = abs((x**2 + y**2 + z**2 - 1.0).max().compute())
+        # Largest deviation of |v|^2 from 1 in either direction. Taking abs()
+        # after max() would only catch vectors that are too long; a grid
+        # whose vectors are all too short (mixed.exo has |v| down to 0.97)
+        # would pass.
+        max_dev = abs(x**2 + y**2 + z**2 - 1.0).max().compute()
+        # A unit vector stored in float32 has |v|^2 - 1 of order 1e-7, above
+        # ERROR_TOLERANCE, and renormalizing in float32 cannot do better. So
+        # judge against the coordinate dtype's own precision, or such grids
+        # are flagged unnormalized and renormalized to no effect on every call.
+        dtype = np.result_type(x.dtype, y.dtype, z.dtype)
+        tol = ERROR_TOLERANCE
+        if np.issubdtype(dtype, np.floating):
+            tol = max(tol, 8.0 * np.finfo(dtype).eps)
 
-        if max_dev > ERROR_TOLERANCE:
+        if max_dev > tol:
             grid._normalized = False
             return False
 
