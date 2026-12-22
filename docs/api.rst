@@ -456,6 +456,23 @@ UxDataArray
    UxDataArray.subset.longitude_interval
 
 
+UxDataset
+~~~~~~~~~
+
+.. autosummary::
+   :toctree: generated/
+   :template: autosummary/accessor_method.rst
+
+   UxDataset.subset
+   UxDataset.subset.nearest_neighbor
+   UxDataset.subset.bounding_box
+   UxDataset.subset.bounding_circle
+   UxDataset.subset.constant_latitude
+   UxDataset.subset.constant_longitude
+   UxDataset.subset.latitude_interval
+   UxDataset.subset.longitude_interval
+
+
 Cross Sections
 --------------
 
