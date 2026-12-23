@@ -1,6 +1,8 @@
+import math
 import warnings
 
 import numpy as np
+import xarray as xr
 from numba import njit, prange
 
 from uxarray.constants import INT_FILL_VALUE
@@ -10,24 +12,80 @@ from uxarray.errors import DataCenteringError
 from uxarray.utils.parallel import parallel_njit
 
 
-def _calculate_edge_face_difference(d_var, edge_faces, n_edge):
-    """Helper function for computing the aboslute difference between the data
-    values on each face that saddle each edge.
+@njit(cache=True, nogil=True)
+def _edge_face_difference_rows(data, edge_faces, out):
+    """Writes ``|data[f0] - data[f1]|`` for each edge's two saddling faces into
+    ``out``, row by row of the 2-D ``data`` (rows, n_face).
 
-    Edges with only a single neighbor will default to a value of zero.
+    Edges with only one neighboring face (``f1`` is the fill value) get zero.
+    Every edge is computed in one pass, with no edge-sized temporaries.
     """
-    dims = list(d_var.shape[:-1])
-    dims.append(n_edge)
+    for r in range(data.shape[0]):
+        for e in range(edge_faces.shape[0]):
+            f1 = edge_faces[e, 1]
+            if f1 == INT_FILL_VALUE:
+                out[r, e] = 0
+            else:
+                out[r, e] = abs(data[r, edge_faces[e, 0]] - data[r, f1])
 
-    edge_face_diff = np.zeros(dims)
 
-    saddle_mask = edge_faces[:, 1] != INT_FILL_VALUE
+def _edge_face_difference_block(block, edge_faces):
+    """Runs :func:`_edge_face_difference_rows` over a NumPy ``block`` with the
+    face dimension last, returning the edge dimension last.
 
-    edge_face_diff[..., saddle_mask] = (
-        d_var[..., edge_faces[saddle_mask, 0]] - d_var[..., edge_faces[saddle_mask, 1]]
+    float32 and float64 data are subtracted and returned in their own
+    precision, as numpy would. Integer (and boolean) data is subtracted exactly
+    in int64 and rounded once into the float64 output: promoting it to float64
+    first would round each operand, losing differences between values above
+    2**53. Anything else is promoted to float64.
+    """
+    if block.dtype in (np.float32, np.float64):
+        out_dtype = block.dtype
+    elif block.dtype.kind in "iub":
+        block = block.astype(np.int64, copy=False)
+        out_dtype = np.float64
+    else:
+        block = block.astype(np.float64)
+        out_dtype = np.float64
+    leading = block.shape[:-1]
+    n_edge = edge_faces.shape[0]
+    rows = block.reshape(math.prod(leading), block.shape[-1])
+    out = np.empty((rows.shape[0], n_edge), dtype=out_dtype)
+    _edge_face_difference_rows(rows, edge_faces, out)
+    return out.reshape(*leading, n_edge)
+
+
+def _calculate_edge_face_difference(uxda):
+    """Absolute difference between the data values on the two faces that
+    saddle each edge, lazily for dask-backed data.
+
+    Edges with only a single neighbor default to a value of zero. Returns an
+    ``xr.DataArray`` with ``n_face`` replaced by ``n_edge`` in place.
+    """
+    edge_faces = uxda.uxgrid.edge_face_connectivity.values
+
+    # Any face can feed any edge, so n_face has to be a single chunk.
+    if uxda.chunks is not None:
+        uxda = uxda.chunk({"n_face": -1})
+
+    out_dtype = (
+        uxda.dtype if uxda.dtype in (np.float32, np.float64) else np.dtype(np.float64)
     )
 
-    return np.abs(edge_face_diff)
+    result = xr.apply_ufunc(
+        _edge_face_difference_block,
+        uxda,
+        kwargs={"edge_faces": edge_faces},
+        input_core_dims=[["n_face"]],
+        output_core_dims=[["n_edge"]],
+        dask="parallelized",
+        output_dtypes=[out_dtype],
+        dask_gufunc_kwargs={"output_sizes": {"n_edge": edge_faces.shape[0]}},
+        keep_attrs=False,
+    )
+
+    # apply_ufunc appends the core dim last; put n_edge where n_face was.
+    return result.transpose(*("n_edge" if d == "n_face" else d for d in uxda.dims))
 
 
 def _calculate_edge_node_difference(d_var, edge_nodes):
