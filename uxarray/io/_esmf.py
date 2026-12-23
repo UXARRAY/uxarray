@@ -30,7 +30,8 @@ def _read_esmf(in_ds):
     (``face_lon``, ``face_lat``) respectively.
 
     Node connectivity stored in "elementConn" is converted to zero-index, with fill values standardized to
-    INT_FILL_VALUE and stored in ``face_node_connectivity``.
+    INT_FILL_VALUE and stored in ``face_node_connectivity``. A 1D "elementConn" (dimension "connectionCount"),
+    which stores the nodes of all elements contiguously, is padded to the 2D layout first.
 
     The Number of nodes per element ``numElementConn`` is stored in ``n_nodes_per_face``.
 
@@ -88,12 +89,15 @@ def _read_esmf(in_ds):
     )
 
     if "start_index" in in_ds["elementConn"].attrs:
-        start_index = in_ds["elementConn"].start_index
+        # may be stored as a double, e.g. "start_index = 0."
+        start_index = int(in_ds["elementConn"].start_index)
     else:
         # assume start index is 1 if one is not provided
         start_index = 1
 
     element_conn = in_ds["elementConn"]
+    if element_conn.ndim == 1:
+        element_conn = _ragged_to_padded(element_conn, n_nodes_per_face)
     face_dim, node_dim = element_conn.dims
 
     # "numElementConn" gives the face size, so locate the padding positionally.
@@ -114,7 +118,28 @@ def _read_esmf(in_ds):
     if sentinel is not None:
         fill_mask = fill_mask | (element_conn == sentinel)
 
+    break_value = element_conn.attrs.get("polygon_break_value")
+    if break_value is not None and bool(
+        ((element_conn == break_value) & ~fill_mask).any()
+    ):
+        raise NotImplementedError(
+            "ESMF elements made of several polygons ('polygon_break_value') "
+            "are not supported."
+        )
+
     face_node_connectivity = element_conn.fillna(0).astype(INT_DTYPE) - start_index
+
+    # a negative index would silently count from the end of the nodes
+    n_node = in_ds.sizes["nodeCount"]
+    out_of_range = ~fill_mask & (
+        (face_node_connectivity < 0) | (face_node_connectivity >= n_node)
+    )
+    if bool(out_of_range.any()):
+        raise GridInvalidError(
+            f"'elementConn' has node indices outside [{start_index}, "
+            f"{n_node + start_index - 1}] (start_index={start_index})."
+        )
+
     face_node_connectivity = xr.where(fill_mask, INT_FILL_VALUE, face_node_connectivity)
 
     out_ds["face_node_connectivity"] = xr.DataArray(
@@ -124,6 +149,28 @@ def _read_esmf(in_ds):
     )
 
     return out_ds, source_dims_dict
+
+
+def _ragged_to_padded(element_conn, n_nodes_per_face):
+    """Converts a 1D ``elementConn`` (dimension ``connectionCount``) into the
+    2D ``(elementCount, maxNodePElement)`` layout, leaving the padding to be
+    masked using ``numElementConn``."""
+    counts = n_nodes_per_face.values
+    if counts.sum() != element_conn.size:
+        raise GridInvalidError(
+            f"1D 'elementConn' has {element_conn.size} entries, but 'numElementConn' "
+            f"sums to {counts.sum()}."
+        )
+
+    n_max_face_nodes = counts.max() if counts.size else 0
+    padded = np.zeros((counts.size, n_max_face_nodes), dtype=element_conn.dtype)
+    padded[np.arange(n_max_face_nodes) < counts[:, np.newaxis]] = element_conn.values
+
+    return xr.DataArray(
+        padded,
+        dims=("elementCount", "maxNodePElement"),
+        attrs=element_conn.attrs,
+    )
 
 
 def _encode_esmf(ds: xr.Dataset) -> xr.Dataset:

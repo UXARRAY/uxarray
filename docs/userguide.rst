@@ -37,6 +37,9 @@ These user guides provide detailed explanations of the core functionality in UXa
 `Loading Data using Dask <user-guide/parallel-load-ux-with-dask.ipynb>`_
  Read data with chunking and/or in parallel
 
+`Saving Data to Files <user-guide/save-to-file.ipynb>`_
+ Save a dataset and its grid, then read them back in
+
 `Plotting <user-guide/plotting.ipynb>`_
  Visualize unstructured grid datasets using UXarray's plotting API
 
@@ -120,6 +123,7 @@ These user guides provide additional details about specific features in UXarray.
    user-guide/grid-formats.rst
    user-guide/data-structures.ipynb
    user-guide/parallel-load-ux-with-dask.ipynb
+   user-guide/save-to-file.ipynb
    user-guide/plotting.ipynb
    user-guide/mpl.ipynb
    user-guide/advanced-plotting.ipynb
