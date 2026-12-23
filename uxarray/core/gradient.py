@@ -76,6 +76,27 @@ def _edge_face_difference_block(block, edge_faces, parallel=False):
     return out.reshape(*leading, n_edge)
 
 
+def _edge_face_difference_array(arr, edge_faces, out_dtype):
+    """Applies :func:`_edge_face_difference_block` to a NumPy array, or lazily
+    to each block of a dask array, with the face dimension last.
+
+    Dask input goes through ``map_blocks`` directly rather than
+    ``apply_ufunc(dask="parallelized")``, whose ``apply_gufunc`` adds two more
+    tasks per chunk (a reshaping layer and an output transpose).
+    """
+    if isinstance(arr, np.ndarray):
+        return _edge_face_difference_block(arr, edge_faces, parallel=True)
+    n_edge = edge_faces.shape[0]
+    return arr.map_blocks(
+        _edge_face_difference_block,
+        edge_faces=edge_faces,
+        parallel=False,
+        chunks=arr.chunks[:-1] + ((n_edge,),),
+        dtype=out_dtype,
+        meta=np.empty((0,) * arr.ndim, dtype=out_dtype),
+    )
+
+
 def _calculate_edge_face_difference(uxda):
     """Absolute difference between the data values on the two faces that
     saddle each edge, lazily for dask-backed data.
@@ -85,31 +106,29 @@ def _calculate_edge_face_difference(uxda):
     """
     edge_faces = uxda.uxgrid.edge_face_connectivity.values
 
-    # In-memory data runs the threaded kernel; dask parallelizes over chunks.
-    parallel = uxda.chunks is None
-
     # Any face can feed any edge, so n_face has to be a single chunk.
-    if not parallel:
+    if uxda.chunks is not None:
         uxda = uxda.chunk({"n_face": -1})
 
     out_dtype = (
         uxda.dtype if uxda.dtype in (np.float32, np.float64) else np.dtype(np.float64)
     )
 
+    # In-memory data runs the threaded kernel; dask blocks run the serial one,
+    # as dask already parallelizes over chunks.
     result = xr.apply_ufunc(
-        _edge_face_difference_block,
+        _edge_face_difference_array,
         uxda,
-        kwargs={"edge_faces": edge_faces, "parallel": parallel},
+        kwargs={"edge_faces": edge_faces, "out_dtype": out_dtype},
         input_core_dims=[["n_face"]],
         output_core_dims=[["n_edge"]],
-        dask="parallelized",
-        output_dtypes=[out_dtype],
-        dask_gufunc_kwargs={"output_sizes": {"n_edge": edge_faces.shape[0]}},
+        dask="allowed",
         keep_attrs=False,
     )
 
     # apply_ufunc appends the core dim last; put n_edge where n_face was.
-    return result.transpose(*("n_edge" if d == "n_face" else d for d in uxda.dims))
+    dims = tuple("n_edge" if d == "n_face" else d for d in uxda.dims)
+    return result if result.dims == dims else result.transpose(*dims)
 
 
 def _calculate_edge_node_difference(d_var, edge_nodes):
