@@ -199,3 +199,36 @@ def test_node_difference(gridpath):
         result.values,
         np.abs(uxda.values[edge_nodes[:, 0]] - uxda.values[edge_nodes[:, 1]]),
     )
+
+
+def test_face_difference_kernel_choice(oqu480, monkeypatch):
+    """In-memory arrays with several rows run the threaded kernel; dask blocks
+    and single rows run the serial one, and both give the same values."""
+    from uxarray.core import gradient
+
+    calls = []
+    for name in ("_edge_face_difference_rows", "_edge_face_difference_rows_parallel"):
+        kernel = getattr(gradient, name)
+        monkeypatch.setattr(
+            gradient,
+            name,
+            lambda *a, _k=kernel, _n=name: calls.append(_n) or _k(*a),
+        )
+
+    uxda = _random_face_field(oqu480.uxgrid)
+    expected = _reference_edge_face_difference(
+        uxda.values,
+        oqu480.uxgrid.edge_face_connectivity.values,
+        oqu480.uxgrid.n_edge,
+    )
+
+    nt.assert_array_equal(uxda.difference().values, expected)
+    assert calls == ["_edge_face_difference_rows_parallel"]
+
+    calls.clear()
+    nt.assert_array_equal(uxda.chunk({"time": 1}).difference().values, expected)
+    assert set(calls) == {"_edge_face_difference_rows"}
+
+    calls.clear()
+    uxda.isel(time=0, lev=0).difference()
+    assert calls == ["_edge_face_difference_rows"]
