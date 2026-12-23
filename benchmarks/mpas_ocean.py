@@ -107,6 +107,55 @@ class Gradient(DatasetBenchmark):
     track_peakmem_gradient.unit = "bytes"
 
 
+class Difference(DatasetBenchmark):
+    """Face-to-edge ``difference()`` on one row, on 12 stacked time steps in
+    memory, and on the same 12 steps chunked one per time step."""
+
+    param_names = DatasetBenchmark.param_names + ['layout']
+    params = DatasetBenchmark.params + [['single', 'stacked', 'dask']]
+
+    n_time = 12
+
+    def setup(self, resolution, layout):
+        super().setup(resolution)
+        uxgrid = self.uxds.uxgrid
+        # Connectivity is cached on the grid; build it so no sample pays for it
+        _ = uxgrid.edge_face_connectivity
+
+        # Compile the kernels on the coarsest grid: asv builds a fresh
+        # environment per commit, so numba's on-disk cache starts empty.
+        warm = self.cached_dataset(*file_path_dict[OQU_RESOLUTIONS[0]])[data_var]
+        _ = warm.difference()
+        _ = ux.UxDataArray(np.stack([warm.values] * 2), dims=('time', 'n_face'),
+                           uxgrid=warm.uxgrid).difference()
+
+        base = self.uxds[data_var]
+        if layout == 'single':
+            self.uxda = base
+        else:
+            self.uxda = ux.UxDataArray(
+                np.broadcast_to(base.values, (self.n_time,) + base.shape).copy(),
+                dims=('time', 'n_face'), uxgrid=uxgrid,
+            )
+            if layout == 'dask':
+                self.uxda = self.uxda.chunk({'time': 1})
+                _ = self.uxda.difference().compute()
+
+    def time_difference(self, resolution, layout):
+        self.uxda.difference().compute()
+
+    def track_peakmem_difference(self, resolution, layout):
+        """Transient high-water allocation of ``difference()``, output included.
+
+        Held to one numba thread, as tracing serializes ``parallel=True``
+        kernels on tracemalloc's allocator lock.
+        """
+        with numba_threads(1):
+            return peak_allocated(lambda: self.uxda.difference().compute())
+
+    track_peakmem_difference.unit = "bytes"
+
+
 class Integrate(DatasetBenchmark):
 
     def time_integrate(self, resolution):
