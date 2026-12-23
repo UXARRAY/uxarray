@@ -363,7 +363,7 @@ UxDataset
 .. autosummary::
    :toctree: generated/
 
-   UxDataset.to_array
+   UxDataset.to_dataarray
    UxDataset.to_xarray
 
 
@@ -435,8 +435,8 @@ Grid
    Grid.subset.bounding_circle
    Grid.subset.constant_latitude
    Grid.subset.constant_longitude
-   Grid.subset.constant_latitude_interval
-   Grid.subset.constant_longitude_interval
+   Grid.subset.latitude_interval
+   Grid.subset.longitude_interval
 
 
 UxDataArray
@@ -452,8 +452,25 @@ UxDataArray
    UxDataArray.subset.bounding_circle
    UxDataArray.subset.constant_latitude
    UxDataArray.subset.constant_longitude
-   UxDataArray.subset.constant_latitude_interval
-   UxDataArray.subset.constant_longitude_interval
+   UxDataArray.subset.latitude_interval
+   UxDataArray.subset.longitude_interval
+
+
+UxDataset
+~~~~~~~~~
+
+.. autosummary::
+   :toctree: generated/
+   :template: autosummary/accessor_method.rst
+
+   UxDataset.subset
+   UxDataset.subset.nearest_neighbor
+   UxDataset.subset.bounding_box
+   UxDataset.subset.bounding_circle
+   UxDataset.subset.constant_latitude
+   UxDataset.subset.constant_longitude
+   UxDataset.subset.latitude_interval
+   UxDataset.subset.longitude_interval
 
 
 Cross Sections
