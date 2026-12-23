@@ -343,8 +343,15 @@ def _cdp8(
 
 
 @njit(cache=True, inline="always")
-def _normal_dot_value(nx_hi, ny_hi, nz_hi, nx_lo, ny_lo, nz_lo, q0, q1, q2):
-    """Compensated dot of an already-computed ``(hi, lo)`` normal with ``q``.
+def _accucross3(a, b):
+    """``a x b`` via :func:`accucross`, for 3-tuples, returned as ``(hi, lo)`` 3-tuples."""
+    x, y, z, lx, ly, lz = accucross(a[0], a[1], a[2], b[0], b[1], b[2])
+    return (x, y, z), (lx, ly, lz)
+
+
+@njit(cache=True, inline="always")
+def _normal_dot(n, nl, q):
+    """Compensated dot ``(n + nl) . q`` of a ``(hi, lo)`` normal with a plain vector.
 
     This is the second half of ``_orient3d_on_sphere_value``, split out so
     that callers holding a normal that is invariant across many queries can
@@ -354,25 +361,24 @@ def _normal_dot_value(nx_hi, ny_hi, nz_hi, nx_lo, ny_lo, nz_lo, q0, q1, q2):
     Keeps the normal's ``hi``/``lo`` parts separate through the dot product
     (via ``_cdp8``, treating this as a 6-term compensated sum with two
     zero-padded terms) instead of collapsing each component to a single float
-    first -- ``fl(nx_hi + nx_lo)`` typically just rounds back to ``nx_hi``,
-    discarding the compensated cross product's extra precision before it is
-    used.
+    first -- ``fl(n + nl)`` typically just rounds back to ``n``, discarding
+    the compensated cross product's extra precision before it is used.
     """
     s, lo = _cdp8(
-        q0,
-        q0,
-        q1,
-        q1,
-        q2,
-        q2,
+        q[0],
+        q[0],
+        q[1],
+        q[1],
+        q[2],
+        q[2],
         0.0,
         0.0,
-        nx_hi,
-        nx_lo,
-        ny_hi,
-        ny_lo,
-        nz_hi,
-        nz_lo,
+        n[0],
+        nl[0],
+        n[1],
+        nl[1],
+        n[2],
+        nl[2],
         0.0,
         0.0,
     )
@@ -380,17 +386,15 @@ def _normal_dot_value(nx_hi, ny_hi, nz_hi, nx_lo, ny_lo, nz_lo, q0, q1, q2):
 
 
 @njit(cache=True, inline="always")
-def dot_hilo(a, al, b, bl):
+def _dot_hilo(a, al, b, bl):
     """Dot product ``(a + al) . (b + bl)`` of two compensated 3-vectors.
 
     ``a``/``b`` are the ``hi`` parts and ``al``/``bl`` the ``lo`` parts, as
-    returned by :func:`accucross`. The ``hi . hi`` and ``lo(a) . hi(b)`` terms
-    go through the compensated ``_cdp8`` sum; ``hi(a) . lo(b)`` is added in
-    plain arithmetic and the ``lo . lo`` term, O(eps^2), is dropped.
+    returned by :func:`_accucross3`. The ``hi . hi`` and ``lo(a) . hi(b)``
+    terms go through the compensated ``_cdp8`` sum; ``hi(a) . lo(b)`` is
+    added in plain arithmetic and the ``lo . lo`` term, O(eps^2), is dropped.
     """
-    return _normal_dot_value(
-        a[0], a[1], a[2], al[0], al[1], al[2], b[0], b[1], b[2]
-    ) + (a[0] * bl[0] + a[1] * bl[1] + a[2] * bl[2])
+    return _normal_dot(a, al, b) + (a[0] * bl[0] + a[1] * bl[1] + a[2] * bl[2])
 
 
 @njit(cache=True, inline="always")

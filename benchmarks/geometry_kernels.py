@@ -14,6 +14,7 @@ benchmark in this directory.
 """
 
 import numpy as np
+from numba import njit
 
 from .helpers._warmup import warm_in_parent
 
@@ -225,7 +226,6 @@ class PointInFaceNodes:
     """Track the allocation-free node-index predicate used by candidate loops."""
 
     def setup(self):
-        from numba import njit
         from uxarray.grid.point_in_face import _point_in_face
 
         self.nodes = np.arange(len(_POLY))

@@ -5,7 +5,7 @@ from numba import njit
 
 from uxarray.constants import MACHINE_EPSILON
 from uxarray.grid.utils import _angle_of_2_vectors
-from uxarray.utils.computing import _normal_dot_value, accucross
+from uxarray.utils.computing import _accucross3, _normal_dot
 from uxarray.utils.numba_math import (
     _numba_add3,
     _numba_cross3,
@@ -363,10 +363,8 @@ def _orient3d_on_sphere_value(a, b, q):
     left of the directed arc a->b, negative when right, near zero when q is on
     the great circle through a and b.
     """
-    nx_hi, ny_hi, nz_hi, nx_lo, ny_lo, nz_lo = accucross(
-        a[0], a[1], a[2], b[0], b[1], b[2]
-    )
-    return _normal_dot_value(nx_hi, ny_hi, nz_hi, nx_lo, ny_lo, nz_lo, q[0], q[1], q[2])
+    n, nl = _accucross3(a, b)
+    return _normal_dot(n, nl, q)
 
 
 @njit(cache=True)

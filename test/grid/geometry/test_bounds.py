@@ -16,7 +16,11 @@ import uxarray as ux
 from uxarray.constants import ERROR_TOLERANCE, INT_FILL_VALUE
 from uxarray.grid.coordinates import _lonlat_rad_to_xyz, _xyz_to_lonlat_rad
 from uxarray.grid.arcs import extreme_gca_z
-from uxarray.grid.bounds import _construct_face_bounds
+from uxarray.grid.bounds import (
+    _construct_face_bounds,
+    _populate_face_bounds,
+    insert_pt_in_latlonbox,
+)
 
 
 def _get_cartesian_face_edge_nodes_testcase_helper_latlon_bounds_gca(face_nodes_ind, face_edges_ind, edge_nodes_grid,
@@ -333,7 +337,8 @@ def test_bounds_include_small_great_circle_bulge():
     grid = ux.Grid.from_face_vertices([[10, 45], [10.1, 45], [10.05, 44]], latlon=True)
     # The normalized midpoint of the equal-latitude edge is its highest point.
     lat = np.arctan(np.tan(np.deg2rad(45)) / np.cos(np.deg2rad(0.05)))
-    nt.assert_allclose(grid.bounds.values[0, 0, 1], lat, rtol=0, atol=1e-14)
+    lat_max = grid.bounds.isel(n_face=0, lat_lon=0, min_max=1)
+    nt.assert_allclose(lat_max, lat, rtol=0, atol=1e-14)
 
 
 def test_pole_vertex_does_not_set_longitude():
@@ -350,8 +355,6 @@ def test_arc_through_pole_uses_longitudes_of_other_edges():
 
 
 def test_pole_latitude_tolerance_is_absolute():
-    from uxarray.grid.bounds import insert_pt_in_latlonbox
-
     box = np.array([[-1.0, 1.0], [0.0, 1.0]])
     for sign in (-1, 1):
         for offset in (0.5 * ERROR_TOLERANCE, 2 * ERROR_TOLERANCE):
@@ -361,9 +364,27 @@ def test_pole_latitude_tolerance_is_absolute():
             assert updated[0][int(sign > 0)] == expected
 
 
-def test_face_reaching_both_polar_caps_checks_both_poles():
+def test_large_face_with_north_polar_vertex_encloses_south_pole():
     """A face with a vertex near the north pole can still contain the south pole."""
     face = [[0.0, 85.0], [120.0, -82.0], [240.0, -82.0]]
     uxgrid = ux.Grid.from_face_vertices(np.array([face]), latlon=True)
     nt.assert_allclose(uxgrid.face_bounds_lat.values[0], [-90.0, 85.0])
     nt.assert_allclose(uxgrid.face_bounds_lon.values[0], [-180.0, 180.0])
+
+
+def test_mixed_edge_face_does_not_change_other_faces_bounds():
+    """Bounds of an all-great-circle face do not depend on other faces' edge types."""
+    faces = [
+        [[10.0, -60.0], [10.0, -10.0], [50.0, -10.0], [50.0, -60.0]],
+        [[350.0, 60.0], [350.0, 10.0], [50.0, 10.0], [50.0, 60.0]],
+        [[210.0, 80.0], [350.0, 60.0], [10.0, 60.0], [30.0, 80.0]],
+    ]
+    grid = ux.Grid.from_face_vertices(faces, latlon=True)
+    all_gca = grid.bounds.values
+    is_gca = np.ones((3, 4), dtype=bool)
+    is_gca[0] = False
+    mixed = _populate_face_bounds(grid, is_face_GCA_list=is_gca, return_array=True).values
+    # Face 0 as a lat-lon face stops at -60 degrees; as great-circle arcs its
+    # southern edge bows poleward past that.
+    assert mixed[0, 0, 0] == np.deg2rad(-60.0) > all_gca[0, 0, 0]
+    nt.assert_array_equal(mixed[1:], all_gca[1:])

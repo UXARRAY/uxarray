@@ -16,8 +16,8 @@ from uxarray.grid.point_in_face import (
     _LOC_INSIDE,
     _LOC_OUTSIDE,
     _classify_polygon_nodes,
-    _cross,
 )
+from uxarray.utils.computing import _accucross3
 from uxarray.utils.numba_math import (
     _numba_abs3,
     _numba_sub3,
@@ -28,12 +28,9 @@ _NORTH_POLE = (0.0, 0.0, 1.0)
 _SOUTH_POLE = (0.0, 0.0, -1.0)
 
 # A unit vector whose horizontal part hypot(x, y) is at most this is treated
-# as a pole: its z is then exactly +-1.0 in float64 and atan2(y, x) is pure
-# rounding noise, not a longitude. arcs.py uses the same value as the size of
-# a compensated cross product that counts as zero for unit-vector inputs; in
-# _gca_face_bounds it also decides whether an edge's great circle passes over
-# a pole (normal horizontal to within rounding). _POLE_LAT_DEG is the same
-# criterion for nodes given as latitude in degrees.
+# as a pole; _POLE_LAT_DEG is the same criterion for nodes given as latitude
+# in degrees. Shares arcs.py's threshold for a compensated cross product of
+# unit vectors that counts as zero.
 _POLE_TOL = _PREDICATE_ZERO_TOL
 _POLE_LAT_DEG = 90.0 - math.degrees(_POLE_TOL)
 
@@ -112,7 +109,6 @@ def _populate_face_bounds(
     grid.normalize_cartesian_coordinates()
 
     if not is_latlonface and is_face_GCA_list is None:
-        # Pure GCA grid: include arc extrema and any enclosed pole.
         bounds_array = _construct_face_bounds_array_gca(
             grid.face_node_connectivity.values,
             grid.n_nodes_per_face.values,
@@ -121,7 +117,6 @@ def _populate_face_bounds(
             grid.node_z.values,
         )
     else:
-        # Latlon or mixed-edge grids: use the existing path.
         bounds_array = _construct_face_bounds_array(
             grid.face_node_connectivity.values,
             grid.n_nodes_per_face.values,
@@ -204,34 +199,27 @@ def _gca_face_bounds(nodes_idx, node_x, node_y, node_z):
 
     The face is the ring of nodes ``nodes_idx`` (in order, closed implicitly),
     with consecutive nodes joined by minor great-circle arcs. Node coordinates
-    are unit vectors indexed through ``nodes_idx`` so no per-face array is built.
+    are unit vectors, read through ``nodes_idx`` rather than gathered into a
+    per-face array (see #1648 for why that matters in this loop).
 
     Returns ``(lat_min, lat_max, lon_min, lon_max)`` in radians. Latitudes are
     in ``[-pi/2, pi/2]``. Longitudes are in ``[0, 2*pi)`` and ``lon_min`` may
     exceed ``lon_max`` when the face crosses the antimeridian; a face that
     spans all longitudes is returned as ``(0, 2*pi)``.
 
-    The method, in four steps:
+    The vertices alone do not bound a spherical face: an edge can reach a
+    higher latitude than either endpoint, and a face can wrap around a pole.
+    So the box is built from the vertices plus two corrections, the latitude
+    extremum of each edge and a point-in-polygon test for each pole.
 
-    1. Latitude. Every vertex latitude bounds the face, but an edge can bulge
-       past both its endpoints: a great circle reaches its extreme latitude
-       where its tangent is horizontal. With ``n = a x b`` the tangents at the
-       endpoints point along ``n x a`` and ``n x b``; if their z components
-       differ in sign the extremum lies on the minor arc, at latitude
-       ``atan2(|n_xy|, |n_z|)``.
-    2. Poles. A vertex at a pole, or an edge whose great circle passes over
-       one (``n`` horizontal), has no meaningful longitude there. Remember
-       where that happens so step 3 can skip it.
-    3. Longitude. Along a minor arc that does not pass over a pole, longitude
-       moves one way (a great circle meets each meridian plane at just two
-       antipodal points), so the vertex longitudes alone span the face. Walk
-       the vertices from just after any pole cut, accumulating the wrapped
-       difference between consecutive longitudes; the running sum's extremes
-       are the bounds, without any antimeridian special case.
-    4. Enclosed poles. A ring whose longitude span is under half a turn cannot
-       go around a pole. Otherwise test each pole with the point-in-polygon
-       predicate; a pole inside widens latitude to +-pi/2 and longitude to a
-       full turn.
+    Longitude is the delicate part. Along a great-circle arc that does not go
+    over a pole, longitude is monotonic, so the vertex longitudes are enough;
+    they are accumulated as wrapped differences, which handles the
+    antimeridian with no special case. A pole has no longitude, so a pole
+    vertex, or an edge whose great circle runs over a pole, is treated as a
+    cut: the walk starts just after it and that vertex is skipped. If both
+    poles are vertices there is no unique minor arc between them, and the
+    face is given the full longitude range.
     """
     n = len(nodes_idx)
     lat_min, lat_max = math.pi / 2, -math.pi / 2
@@ -250,10 +238,11 @@ def _gca_face_bounds(nodes_idx, node_x, node_y, node_z):
             if math.hypot(a[0], a[1]) <= _POLE_TOL and a[2] * b[2] < 0.0:
                 opposite_poles = True
 
-        # Step 1: the edge contains its great circle's latitude extremum when
-        # the forward tangents n x a and n x b have z components of opposite
-        # sign. Only the signs matter, so this holds for short arcs too.
-        n_hi, n_lo = _cross(a, b)
+        # The edge contains its great circle's latitude extremum (where the
+        # tangent is horizontal) when the forward tangents n x a and n x b
+        # have z components of opposite sign; that extremum is at latitude
+        # atan2(|n_xy|, |n_z|). Only the signs matter, so short arcs work too.
+        n_hi, n_lo = _accucross3(a, b)
         nx, ny, nz = n_hi[0] + n_lo[0], n_hi[1] + n_lo[1], n_hi[2] + n_lo[2]
         start = nx * a[1] - ny * a[0]  # z component of n x a
         end = nx * b[1] - ny * b[0]  # z component of n x b
@@ -269,11 +258,11 @@ def _gca_face_bounds(nodes_idx, node_x, node_y, node_z):
     if opposite_poles:
         return -math.pi / 2, math.pi / 2, 0.0, 2 * math.pi
 
-    # Step 3: walk the ring starting just after the pole cut, if there is one,
-    # so the arbitrary stored longitude of a pole vertex, or the +/-pi tie on
-    # an edge over a pole, never seeds or extends the interval. The walk
-    # revisits its first vertex only when there is no cut, so that the
-    # closing edge is unwrapped too.
+    # Walk the ring starting just after the pole cut, if there is one, so the
+    # arbitrary stored longitude of a pole vertex, or the +/-pi tie on an edge
+    # over a pole, never seeds or extends the interval. The walk revisits its
+    # first vertex only when there is no cut, so that the closing edge is
+    # unwrapped too.
     first = max(0, pole_cut)
     lon_min = lon_max = last_lon = unwrapped = 0.0
     seeded = False  # set at the first vertex that has a longitude
@@ -298,8 +287,8 @@ def _gca_face_bounds(nodes_idx, node_x, node_y, node_z):
         # Degenerate ring with every vertex at a pole: no longitude at all.
         return lat_min, lat_max, 0.0, 2 * math.pi
 
-    # Step 4: only a ring spanning at least half a turn can enclose a pole.
-    # This screen works for large faces too, regardless of vertex latitudes.
+    # Only a ring spanning at least half a turn can enclose a pole. This
+    # screen works for large faces too, regardless of vertex latitudes.
     if lon_max - lon_min >= math.pi - _LON_SPAN_TOL:
         north = _classify_polygon_nodes(_NORTH_POLE, nodes_idx, node_x, node_y, node_z)
         south = _classify_polygon_nodes(_SOUTH_POLE, nodes_idx, node_x, node_y, node_z)
@@ -328,6 +317,11 @@ def _construct_face_bounds_array(
 ):
     """Computes an array of face bounds.
     Result has shape (n_face, 2, 2), representing (n_face, lat_lon, min_max).
+
+    A face whose edges are all great-circle arcs is bounded by
+    :func:`_gca_face_bounds`, so its result does not depend on what kind of
+    edges the other faces of the grid have. Faces with a constant-latitude
+    edge go through :func:`_construct_face_bounds`.
     """
     n_face = face_node_connectivity.shape[0]
     bounds_array = np.empty((n_face, 2, 2), dtype=np.float64)
@@ -340,12 +334,23 @@ def _construct_face_bounds_array(
         nodes_idx = face_node_connectivity[face_idx][: n_nodes_per_face[face_idx]]
 
         # TODO: This isn't currently used for the user API, consider updating in the future
+        all_gca = not is_latlonface
         if is_face_GCA_list is not None:
             is_GCA_list = is_face_GCA_list[face_idx]
+            all_gca = all_gca and np.all(is_GCA_list)
         else:
             is_GCA_list = None
 
-        # 3) Populate the bounds for the current face
+        if all_gca:
+            lat_min, lat_max, lon_min, lon_max = _gca_face_bounds(
+                nodes_idx, node_x, node_y, node_z
+            )
+            bounds_array[face_idx, 0, 0] = lat_min
+            bounds_array[face_idx, 0, 1] = lat_max
+            bounds_array[face_idx, 1, 0] = lon_min
+            bounds_array[face_idx, 1, 1] = lon_max
+            continue
+
         (lat_min, lat_max), (lon_min, lon_max) = _construct_face_bounds(
             nodes_idx,
             node_x,
@@ -376,6 +381,11 @@ def _construct_face_bounds(
     is_GCA_list=None,
 ):
     """Compute the bounds of a single face, returning ((lat_min, lat_max), (lon_min, lon_max)).
+
+    Handles faces with constant-latitude edges (``is_latlonface`` or a
+    ``False`` entry in ``is_GCA_list``). For a face whose edges are all
+    great-circle arcs use :func:`_gca_face_bounds` instead, which also
+    accounts for edge latitude extrema and enclosed poles.
 
     nodes_idx : np.ndarray, shape (n_nodes_in_this_face,)
         Node indices (within node_x, ...) for precisely all nodes in this face.
