@@ -1,6 +1,6 @@
-.. currentmodule:: uxarray
+:orphan:
 
-.. orphan:
+.. currentmodule:: uxarray
 
 .. _new-grid-format:
 
