@@ -1289,17 +1289,29 @@ def barycentric_coordinates_cartesian(polygon_xyz, point_xyz):
 
     Examples
     --------
-    Define a cartesian point:
+    A spherical triangle with a vertex on each axis, and the point at its centre:
+
     >>> import numpy as np
-    >>> point_xyz = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-
-    Define a cartesian polygon:
     >>> polygon_xyz = np.array(
-    ...     [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]], dtype=np.float64
+    ...     [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64
     ... )
+    >>> point_xyz = np.array([1.0, 1.0, 1.0]) / np.sqrt(3)
+    >>> weights, nodes = barycentric_coordinates_cartesian(polygon_xyz, point_xyz)
+    >>> weights
+    array([0.33333333, 0.33333333, 0.33333333])
+    >>> nodes
+    array([0, 1, 2])
 
-    Find the weights:
-    >>> bar_weights = barycentric_coordinates_cartesian(polygon_xyz, point_xyz)
+    A quadrilateral around the north pole, evaluated at the pole:
+
+    >>> polygon_xyz = np.array(
+    ...     [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]]
+    ... )
+    >>> weights, nodes = barycentric_coordinates_cartesian(
+    ...     polygon_xyz, np.array([0.0, 0.0, 1.0])
+    ... )
+    >>> weights
+    array([0.25, 0.25, 0.25, 0.25])
 
     Returns
     -------
@@ -1426,20 +1438,33 @@ def _triangle_line_intersection(triangle, point, threshold=1e12):
     threshold: np.array
         Condition number threshold for warning
 
-    Examples
-    --------
-    Calculate the weights
-    >>> weights_t = _triangle_line_intersection(triangle=tri_xyz, point=point_xyz)
-
-    Using the results gotten, store the weights
-    >>> weights_t[0] = 1 - triangle_weights[1] - triangle_weights[2]
-    >>> weights_t[1] = triangle_weights[1]
-    >>> weights_t[2] = triangle_weights[2]
-
     Returns
     -------
     triangle_weights: np.array
-        The weights of each point in the triangle
+        ``[t, b1, b2]``, the solution of ``t * point + b1 * v1 + b2 * v2 =
+        point - node_0`` with ``v1``, ``v2`` the edges from the first node.
+        ``b1`` and ``b2`` are the barycentric weights of the second and third
+        node; the weight of the first node is ``1 - b1 - b2``.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> tri_xyz = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    >>> point_xyz = np.array([0.0, 0.6, 0.8])
+    >>> triangle_weights = _triangle_line_intersection(
+    ...     triangle=tri_xyz, point=point_xyz
+    ... )
+    >>> triangle_weights
+    array([0.28571429, 0.42857143, 0.57142857])
+
+    Recover the weight of each node:
+
+    >>> weights_t = np.zeros(3)
+    >>> weights_t[0] = 1 - triangle_weights[1] - triangle_weights[2]
+    >>> weights_t[1] = triangle_weights[1]
+    >>> weights_t[2] = triangle_weights[2]
+    >>> np.round(weights_t, 8)
+    array([0.        , 0.42857143, 0.57142857])
     """
 
     # triangle: shape (3, 3), point: shape (3,)
@@ -1493,15 +1518,30 @@ def _newton_quadrilateral(quadrilateral, point, max_iterations=150):
     max_iterations: int
         Maximum number of Newton iterations
 
+    Returns
+    -------
+    quadrilateral_weights: np.array
+        ``[alpha, beta, gamma]``, the bilinear coordinates of ``point`` in the
+        quadrilateral and the multiple of ``point`` that reaches its surface.
+
     Examples
     --------
-    Calculate the weights
+    A quadrilateral around the north pole, evaluated at the pole:
+
+    >>> import numpy as np
+    >>> quad_xyz = np.array(
+    ...     [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]]
+    ... )
+    >>> point_xyz = np.array([0.0, 0.0, 1.0])
     >>> quadrilateral_weights = _newton_quadrilateral(
     ...     quadrilateral=quad_xyz, point=point_xyz
     ... )
-    >>> weights_q = np.zeros(4, dtype=np.float64)
+    >>> quadrilateral_weights
+    array([0.5, 0.5, 1. ])
 
-    Using the results gotten, store the weights
+    Recover the weight of each node:
+
+    >>> weights_q = np.zeros(4, dtype=np.float64)
     >>> weights_q[0] = (
     ...     1.0
     ...     - quadrilateral_weights[0]
@@ -1511,11 +1551,8 @@ def _newton_quadrilateral(quadrilateral, point, max_iterations=150):
     >>> weights_q[1] = quadrilateral_weights[0] * (1.0 - quadrilateral_weights[1])
     >>> weights_q[2] = quadrilateral_weights[0] * quadrilateral_weights[1]
     >>> weights_q[3] = quadrilateral_weights[1] * (1.0 - quadrilateral_weights[0])
-
-    Returns
-    -------
-    triangle_weights: np.array
-        The weights of the quadrilateral
+    >>> weights_q
+    array([0.25, 0.25, 0.25, 0.25])
 
     """
     # unpack nodes

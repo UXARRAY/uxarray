@@ -256,58 +256,47 @@ def _get_cartesian_face_edge_nodes_array(
     ... )
     >>> n_face = 3
     >>> n_max_face_edges = 5
-    >>> node_x = np.array([0, 1, 1, 0, 1, 0])
-    >>> node_y = np.array([0, 0, 1, 1, 2, 2])
-    >>> node_z = np.array([0, 0, 0, 0, 1, 1])
-    >>> _get_cartesian_face_edge_nodes_array(
+    >>> node_x = np.array([0.0, 1.0, 1.0, 0.0, 1.0, 0.0])
+    >>> node_y = np.array([0.0, 0.0, 1.0, 1.0, 2.0, 2.0])
+    >>> node_z = np.array([0.0, 0.0, 0.0, 0.0, 1.0, 1.0])
+    >>> edges = _get_cartesian_face_edge_nodes_array(
     ...     face_node_conn, n_face, n_max_face_edges, node_x, node_y, node_z
     ... )
-    array([[[[    0,     0,     0],
-         [    1,     0,     0]],
+    >>> edges.shape
+    (3, 5, 2, 3)
 
-        [[    1,     0,     0],
-         [    1,     1,     0]],
+    Each edge of the pentagon runs from one node to the next, closing back on
+    the first node:
 
-        [[    1,     1,     0],
-         [    0,     1,     0]],
+    >>> edges[0]
+    array([[[0., 0., 0.],
+            [1., 0., 0.]],
+    <BLANKLINE>
+           [[1., 0., 0.],
+            [1., 1., 0.]],
+    <BLANKLINE>
+           [[1., 1., 0.],
+            [0., 1., 0.]],
+    <BLANKLINE>
+           [[0., 1., 0.],
+            [1., 2., 1.]],
+    <BLANKLINE>
+           [[1., 2., 1.],
+            [0., 0., 0.]]])
 
-        [[    0,     1,     0],
-         [    1,     2,     1]],
+    The triangle has three edges; the remaining slots hold ``INT_FILL_VALUE``:
 
-        [[    1,     2,     1],
-         [    0,     0,     0]]],
-
-
-       [[[    0,     0,     0],
-         [    1,     0,     0]],
-
-        [[    1,     0,     0],
-         [    0,     1,     0]],
-
-        [[    0,     1,     0],
-         [    1,     2,     1]],
-
-        [[    1,     2,     1],
-         [    0,     0,     0]],
-
-        [[INT_FILL_VALUE, INT_FILL_VALUE, INT_FILL_VALUE],
-        [INT_FILL_VALUE, INT_FILL_VALUE, INT_FILL_VALUE]]],
-
-
-       [[[    0,     0,     0],
-         [    1,     0,     0]],
-
-        [[    1,     0,     0],
-         [    0,     1,     0]],
-
-        [[    0,     1,     0],
-         [    0,     0,     0]],
-
-        [[INT_FILL_VALUE, INT_FILL_VALUE, INT_FILL_VALUE],
-         [INT_FILL_VALUE, INT_FILL_VALUE, INT_FILL_VALUE]],
-
-        [[INT_FILL_VALUE, INT_FILL_VALUE, INT_FILL_VALUE],
-         [INT_FILL_VALUE, INT_FILL_VALUE, INT_FILL_VALUE]]]])
+    >>> edges[2, :3, :, :]
+    array([[[0., 0., 0.],
+            [1., 0., 0.]],
+    <BLANKLINE>
+           [[1., 0., 0.],
+            [0., 1., 0.]],
+    <BLANKLINE>
+           [[0., 1., 0.],
+            [0., 0., 0.]]])
+    >>> bool((edges[2, 3:] == INT_FILL_VALUE).all())
+    True
     """
     # Shift node connections to create edge connections
     face_node_conn_shift = np.roll(face_node_conn, -1, axis=1)

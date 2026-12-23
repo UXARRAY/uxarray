@@ -1562,10 +1562,10 @@ class Neighborhood:
     Examples
     --------
     >>> import uxarray as ux
-    >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")  # doctest: +SKIP
-    >>> nb = uxds.uxgrid.neighborhood(r=5.0)  # doctest: +SKIP
-    >>> smooth = nb.mean(uxds["psi"])  # doctest: +SKIP
-    >>> spread = nb.std(uxds["psi"], ddof=1)  # doctest: +SKIP
+    >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
+    >>> nb = uxds.uxgrid.neighborhood(r=5.0)
+    >>> smooth = nb.mean(uxds["psi"])
+    >>> spread = nb.std(uxds["psi"], ddof=1)
 
     See Also
     --------
@@ -1699,8 +1699,13 @@ class Neighborhood:
 
         Examples
         --------
-        >>> from scipy.stats import skew  # doctest: +SKIP
-        >>> nb.reduce(uxds["psi"], skew)  # doctest: +SKIP
+        >>> import uxarray as ux
+        >>> from scipy.stats import skew
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
+        >>> nb = uxds.uxgrid.neighborhood(r=5.0)
+        >>> skewness = nb.reduce(uxds["psi"], skew)
+        >>> skewness.sizes
+        Frozen({'n_face': 5400})
         """
 
         return self._apply(uxda, _neighborhood_reduce, func=func)
@@ -1869,9 +1874,9 @@ class DataArrayNeighborhood(_BoundNeighborhoodReductions):
     Examples
     --------
     >>> import uxarray as ux
-    >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")  # doctest: +SKIP
-    >>> nb = uxds["psi"].neighborhood(r=5.0)  # doctest: +SKIP
-    >>> smooth, spread = nb.mean(), nb.std(ddof=1)  # doctest: +SKIP
+    >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
+    >>> nb = uxds["psi"].neighborhood(r=5.0)
+    >>> smooth, spread = nb.mean(), nb.std(ddof=1)
 
     See Also
     --------
@@ -1941,8 +1946,8 @@ class DatasetNeighborhood(_BoundNeighborhoodReductions):
     Examples
     --------
     >>> import uxarray as ux
-    >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")  # doctest: +SKIP
-    >>> smooth = uxds.neighborhood(r=5.0).mean()  # doctest: +SKIP
+    >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
+    >>> smooth = uxds.neighborhood(r=5.0).mean()
 
     See Also
     --------

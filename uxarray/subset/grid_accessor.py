@@ -184,12 +184,19 @@ class GridSubsetAccessor:
 
         Examples
         --------
-        >>> # Extract grid at 25° latitude
+        >>> import uxarray as ux
+        >>> grid = ux.tutorial.open_grid("outCSne30-vortex")
         >>> cross_section = grid.subset.constant_latitude(lat=25.0)
-        >>> # With face indices
+        >>> cross_section.n_face
+        144
+
+        With the indices of the selected faces in the original grid
+
         >>> cross_section, faces = grid.subset.constant_latitude(
         ...     lat=25.0, return_face_indices=True
         ... )
+        >>> faces.shape
+        (144,)
 
         Notes
         -----
@@ -251,12 +258,19 @@ class GridSubsetAccessor:
 
         Examples
         --------
-        >>> # Extract grid at 0° longitude (Prime Meridian)
+        >>> import uxarray as ux
+        >>> grid = ux.tutorial.open_grid("outCSne30-vortex")
         >>> cross_section = grid.subset.constant_longitude(lon=0.0)
-        >>> # With face indices
+        >>> cross_section.n_face
+        124
+
+        With the indices of the selected faces in the original grid
+
         >>> cross_section, faces = grid.subset.constant_longitude(
         ...     lon=0.0, return_face_indices=True
         ... )
+        >>> faces.shape
+        (124,)
 
         Notes
         -----
@@ -316,12 +330,19 @@ class GridSubsetAccessor:
 
         Examples
         --------
-        >>> # Extract grid between 30°S and 30°N latitude
+        >>> import uxarray as ux
+        >>> grid = ux.tutorial.open_grid("outCSne30-vortex")
         >>> cross_section = grid.subset.constant_latitude_interval(lats=(-30.0, 30.0))
-        >>> # With face indices
+        >>> cross_section.n_face
+        2504
+
+        With the indices of the selected faces in the original grid
+
         >>> cross_section, faces = grid.subset.constant_latitude_interval(
         ...     lats=(-30.0, 30.0), return_face_indices=True
         ... )
+        >>> faces.shape
+        (2504,)
 
         Notes
         -----
@@ -375,12 +396,19 @@ class GridSubsetAccessor:
 
         Examples
         --------
-        >>> # Extract grid between 0° and 45° longitude
+        >>> import uxarray as ux
+        >>> grid = ux.tutorial.open_grid("outCSne30-vortex")
         >>> cross_section = grid.subset.constant_longitude_interval(lons=(0.0, 45.0))
-        >>> # With face indices
+        >>> cross_section.n_face
+        656
+
+        With the indices of the selected faces in the original grid
+
         >>> cross_section, faces = grid.subset.constant_longitude_interval(
         ...     lons=(0.0, 45.0), return_face_indices=True
         ... )
+        >>> faces.shape
+        (656,)
 
         Notes
         -----

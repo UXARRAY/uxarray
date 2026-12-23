@@ -166,9 +166,11 @@ class DataArraySubsetAccessor:
 
         Examples
         --------
-        >>> # Extract data at 15.5°S latitude
+        >>> import uxarray as ux
+        >>> uxda = ux.tutorial.open_dataset("outCSne30-vortex")["psi"]
         >>> cross_section = uxda.subset.constant_latitude(lat=-15.5)
-
+        >>> cross_section.sizes
+        Frozen({'n_face': 136})
         """
         if not self.uxda._face_centered():
             raise DataCenteringError(
@@ -222,8 +224,11 @@ class DataArraySubsetAccessor:
 
         Examples
         --------
-        >>> # Extract data at 0° longitude
+        >>> import uxarray as ux
+        >>> uxda = ux.tutorial.open_dataset("outCSne30-vortex")["psi"]
         >>> cross_section = uxda.subset.constant_longitude(lon=0.0)
+        >>> cross_section.sizes
+        Frozen({'n_face': 124})
         """
         if not self.uxda._face_centered():
             raise DataCenteringError(
@@ -277,8 +282,11 @@ class DataArraySubsetAccessor:
 
         Examples
         --------
-        >>> # Extract data between 30°S and 30°N latitude
+        >>> import uxarray as ux
+        >>> uxda = ux.tutorial.open_dataset("outCSne30-vortex")["psi"]
         >>> cross_section = uxda.subset.constant_latitude_interval(lats=(-30.0, 30.0))
+        >>> cross_section.sizes
+        Frozen({'n_face': 2504})
         """
         faces = self.uxda.uxgrid.get_faces_between_latitudes(lats)
 
@@ -315,8 +323,11 @@ class DataArraySubsetAccessor:
 
         Examples
         --------
-        >>> # Extract data between 0° and 45° longitude
+        >>> import uxarray as ux
+        >>> uxda = ux.tutorial.open_dataset("outCSne30-vortex")["psi"]
         >>> cross_section = uxda.subset.constant_longitude_interval(lons=(0.0, 45.0))
+        >>> cross_section.sizes
+        Frozen({'n_face': 656})
         """
         faces = self.uxda.uxgrid.get_faces_between_longitudes(lons)
 
