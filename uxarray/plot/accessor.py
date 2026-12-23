@@ -628,11 +628,17 @@ class UxDataArrayPlotAccessor:
         --------
         Overlay black contour lines on a shaded plot of the same variable
 
+        >>> import uxarray as ux
+        >>> uxds = ux.tutorial.open_dataset("outCSne30-vortex")
         >>> uxds["psi"].plot() * uxds["psi"].plot.contour(color="black")
+        :Overlay
+           .Image.I    :Image   [x,y]   (x_y psi)
+           .Contours.I :Contours   [x,y]   (psi)
+           .Labels.I   :Labels   [x,y]   (text)
 
         Draw smooth contours of one variable over another, at chosen levels
 
-        >>> uxds["wind"].plot() * uxds["mslp"].plot.contour(
+        >>> uxds["wind"].plot() * uxds["mslp"].plot.contour(  # doctest: +SKIP
         ...     levels=[980, 990, 1000, 1010], method="interpolated", color="black"
         ... )
         """

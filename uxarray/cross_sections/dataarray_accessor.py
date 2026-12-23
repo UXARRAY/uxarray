@@ -62,21 +62,31 @@ class UxDataArrayCrossSectionAccessor:
         Examples
         --------
 
+        >>> import uxarray as ux
+        >>> uxda = ux.tutorial.open_dataset("outCSne30-vortex")["psi"]
+
         Cross-section between two points (lon, lat)
 
-        >>> uxda.cross_section(start=(-45, -45), end=(45, 45))
+        >>> arc = uxda.cross_section(start=(-45, -45), end=(45, 45))
+        >>> arc.sizes
+        Frozen({'steps': 100})
+        >>> sorted(arc.coords)
+        ['lat', 'lon', 'steps']
 
         Constant latitude cross-section
 
-        >>> uxda.cross_section(lat=45)
+        >>> uxda.cross_section(lat=45).sizes
+        Frozen({'steps': 100})
 
         Constant longitude cross-section
 
-        >>> uxda.cross_section(lon=0)
+        >>> uxda.cross_section(lon=0).sizes
+        Frozen({'steps': 100})
 
         Constant longitude cross-section with custom number of steps
 
-        >>> uxda.cross_section(lon=0, steps=200)
+        >>> uxda.cross_section(lon=0, steps=200).sizes
+        Frozen({'steps': 200})
         """
 
         if not self.uxda._face_centered():

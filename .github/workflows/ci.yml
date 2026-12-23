@@ -68,10 +68,9 @@ jobs:
         run: |
           python -m pytest test
 
-      # Core I/O, data-container, and Grid examples; other modules are #1920.
       - name: Run Doctests
         run: |
-          python -m pytest --doctest-modules uxarray/core/api.py uxarray/core/dataarray.py uxarray/core/dataset.py uxarray/grid/grid.py
+          python -m pytest --doctest-modules uxarray
 
   link-check:
       if: github.event_name != 'pull_request'
