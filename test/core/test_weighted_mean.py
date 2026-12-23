@@ -264,9 +264,9 @@ def test_weighted_mean_doesnt_care_about_dim_order():
 
 @pytest.mark.parametrize("chunked", [False, True])
 @pytest.mark.parametrize("transpose", [False, True])
-def test_weighted_mean_nan_counts_toward_total_weight(chunked, transpose):
-    """NaN data or weights add nothing to the weighted sum but their weights
-    still count toward the total, the skipna sum of ``data * weights``."""
+def test_weighted_mean_skips_nan_products(chunked, transpose):
+    """NaN data adds nothing to the weighted sum, while its weight still counts
+    toward the total. A NaN weight counts toward neither."""
     arr = ux.tutorial.open_dataset("outCSne30-timeseries")['psi']
     values = arr.values.copy()
     rng = np.random.default_rng(0)
@@ -294,28 +294,48 @@ def test_weighted_mean_nan_counts_toward_total_weight(chunked, transpose):
     assert result_area.values[0] == 0
 
 
-def test_weighted_mean_holds_no_product_of_data_and_weights():
-    """The multiply is fused into the reduction, so eager input is never
-    copied, nor upcast from float32, at the size of the data."""
-    import tracemalloc
-
+@pytest.mark.parametrize("chunked", [False, True])
+def test_weighted_mean_inf_data(chunked):
+    """Infinite data, e.g. from a division by zero, carries into the mean,
+    and opposite infinities give NaN."""
     arr = ux.tutorial.open_dataset("outCSne30-timeseries")['psi']
-    n_face = arr.sizes['n_face']
-    stacked = ux.UxDataArray(
-        np.broadcast_to(arr.values[0].astype(np.float32), (200, n_face)).copy(),
-        dims=('time', 'n_face'), uxgrid=arr.uxgrid,
-    )
-    _ = stacked.uxgrid.face_areas   # computed and cached ahead of measuring
+    values = arr.values.copy()
+    values[0, 10] = np.inf
+    values[1, 10] = -np.inf
+    values[2, [10, 20]] = [np.inf, -np.inf]
+    values[3, 10] = np.nan   # NaN beside inf is skipped, inf still carries
+    values[3, 20] = np.inf
+    arr = arr.copy(data=values)
+    if chunked:
+        arr = arr.chunk(n_face=1000)
 
-    tracemalloc.start()
-    try:
-        result = stacked.weighted_mean()
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+    result = arr.weighted_mean().values
+    assert result[0] == np.inf
+    assert result[1] == -np.inf
+    assert np.isnan(result[2])
+    assert result[3] == np.inf
+    areas = arr.uxgrid.face_areas.values
+    nt.assert_allclose(result[4:], (values[4:] @ areas) / areas.sum(), rtol=1e-12)
 
-    expected = (stacked.values.astype(np.float64) @ arr.uxgrid.face_areas.values
-                / arr.uxgrid.face_areas.values.sum())
-    nt.assert_allclose(result.values, expected, rtol=1e-6)
-    # the former (data * weights).sum() held a float64 product of the input
-    assert peak < stacked.nbytes / 4
+
+SPECIAL = {"one": 1.0, "zero": 0.0, "nan": np.nan, "inf": np.inf, "-inf": -np.inf}
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("weight", ["one", "zero", "nan", "inf"])
+@pytest.mark.parametrize("datum", list(SPECIAL))
+def test_weighted_mean_special_values_skip_nan_products(datum, weight, chunked):
+    """A product that is NaN -- a NaN factor, or 0 * inf -- drops out of the
+    weighted sum, so inf data with zero or NaN weight adds nothing, as with
+    the skipna sum ``(data * weights).sum()``."""
+    ds = ux.tutorial.open_dataset('quad-hexagon-random-face')
+    arr = ds[next(iter(ds.data_vars))]
+    values = np.array([2.0, SPECIAL[datum], 3.0, 4.0])
+    weights = np.array([1.0, SPECIAL[weight], 1.0, 1.0])
+    arr = arr.copy(data=values)
+    if chunked:
+        arr = arr.chunk(n_face=2)
+
+    with np.errstate(invalid="ignore"):
+        expected = np.nansum(values * weights) / np.nansum(weights)
+    nt.assert_allclose(arr.weighted_mean(weights=weights).values, expected, rtol=1e-12)

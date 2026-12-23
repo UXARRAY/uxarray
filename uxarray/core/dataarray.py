@@ -27,6 +27,7 @@ from uxarray.core.utils import (
     _resolve_coordinate_labels_to_indices,
     _validate_indexers,
 )
+from uxarray.core.weighted import _weighted_grid_sum
 from uxarray.core.zonal import (
     _compute_conservative_zonal_mean_bands,
     _compute_non_conservative_zonal_mean,
@@ -1218,25 +1219,11 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
             # convert to xr.DataArray to ensure operations below align dims properly
             weights = xr.DataArray(weights, dims=(aligned._grid_dim,))
 
-        grid_dim = aligned._grid_dim
         total_weight = weights.sum()
-        # xr.dot fuses the multiply into the reduction, so no (..., grid_dim)
-        # product is ever held, wherever grid_dim sits among the dims.
-        # NaN data or weights add nothing to the weighted sum but still count
-        # toward the total weight, as in a skipna sum of the product.
-        if aligned.chunks is None and weights.chunks is None:
-            # eager: the result is small, so check it rather than the input, and
-            # copy the input with NaN zeroed only when it held a NaN
-            weighted_sum = xr.dot(aligned, weights, dim=grid_dim)
-            if weighted_sum.isnull().any():
-                weighted_sum = xr.dot(
-                    _nan_to_zero(aligned), _nan_to_zero(weights), dim=grid_dim
-                )
-        else:
-            # lazy: the zeroing runs per chunk ahead of the dot
-            weighted_sum = xr.dot(
-                _nan_to_zero(aligned), _nan_to_zero(weights), dim=grid_dim
-            )
+        # (aligned * weights).sum(), without holding the product: NaN products
+        # (a NaN factor, or 0 * inf) drop out of the numerator, while
+        # total_weight leaves out only NaN weights
+        weighted_sum = _weighted_grid_sum(aligned, weights, aligned._grid_dim)
         weighted_mean = weighted_sum / total_weight
         return type(aligned)(weighted_mean, uxgrid=aligned.uxgrid)
 
@@ -2820,10 +2807,3 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
         return UxDataArray(super().fillna(value), uxgrid=self._uxgrid)
 
     fillna.__doc__ = xr.DataArray.fillna.__doc__
-
-
-def _nan_to_zero(da: xr.DataArray) -> xr.DataArray:
-    """``da`` with NaN replaced by zero; as is when its dtype cannot hold NaN."""
-    if np.issubdtype(da.dtype, np.inexact):
-        return da.fillna(0)
-    return da
