@@ -671,9 +671,9 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
         ):
             from uxarray.core.dataset import UxDataset
 
-            result = other._binary_op(self, f, reflexive=not reflexive, **kw_super)
-            # e.g. self - other --> result = other.__rsub__(self).
-            result = UxDataset(result, uxgrid=self.uxgrid)
+            uxds = UxDataset(other, uxgrid=self._uxgrid)
+            return uxds._binary_op(self, f, reflexive=not reflexive, **kw_super)
+            # e.g. self - xrds --> return UxDataset(xrds).__rsub__(self).
         else:
             result = super()._binary_op(other, f, reflexive=reflexive, **kw_super)
         return result
