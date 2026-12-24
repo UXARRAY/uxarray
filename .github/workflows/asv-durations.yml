@@ -1,0 +1,116 @@
+name: ASV Durations (main)
+
+# asv-benchmarking-pr.yml splits the suite over shards by asv's recorded
+# durations, restored from a cache. A PR's caches are visible only to that PR,
+# so its first run has none and splits by count: one shard took 12 min, the rest
+# 4. Its restore falls back to the base branch's caches, so on each merge this
+# copies the durations of the merged PR's last ASV run into a cache on main.
+#
+# It runs no benchmarks and no PR code. The PR run's artifact is the PR's to
+# fill, so it is unpacked outside the checkout and only its results JSON is
+# copied in, then checked with main's own _partition.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: >-
+          PR whose durations to promote. Default: the PR that merged the
+          dispatched commit. Dispatch on main, or the cache lands on another branch.
+        required: false
+
+permissions: {}
+
+# Serial, so an older merge can't finish last and shadow a newer one.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote the merged PR's durations
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # List the PR workflow's runs and download their artifacts.
+      actions: read
+      # Find the PR that merged a commit.
+      pull-requests: read
+    env:
+      ASV_DIR: ./benchmarks
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # By head branch and repo, not final commit: the run-benchmark label is
+      # often removed after a run, so later commits go unbenchmarked. Runs
+      # without the label conclude "skipped", so a successful one has results.
+      - name: Find the merged PR's ASV run
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.inputs.pr }}
+        run: |
+          set -euo pipefail
+          pr=${PR:-$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            -q '[.[] | select(.merged_at)][0].number // empty')}
+          [ -n "$pr" ] || { echo "::notice::No merged PR for $GITHUB_SHA"; exit 0; }
+          read -r repo branch < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" \
+            -q '"\(.head.repo.full_name) \(.head.ref)"')
+          # Forks often share branch names (main, patch-1), so match the repo too.
+          id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/asv-benchmarking-pr.yml/runs" \
+            -f event=pull_request -f status=success -f branch="$branch" -f per_page=100 \
+            -q "[.workflow_runs[] | select(.head_repository.full_name == \"$repo\")][0].id // empty")
+          [ -n "$id" ] || { echo "::notice::PR #$pr has no ASV run"; exit 0; }
+          echo "::notice::Promoting the durations of PR #$pr from run $id"
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      # Artifacts expire after 90 days; then the check below finds nothing.
+      - name: Download its results
+        if: steps.run.outputs.id
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: asv-benchmark-results-${{ runner.os }}
+          path: ${{ runner.temp }}/pr-run
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+
+      # Only results JSON comes into the checkout: unpacked over benchmarks/, an
+      # artifact's helpers/_partition.py would replace main's and run here.
+      # Regular files only: find's -type f skips symlinks and it doesn't follow
+      # linked dirs. A branch reused by a later PR in the same repo could give
+      # another PR's run; a run cancelled or failed partway, some durations.
+      - name: Check they are complete
+        id: durations
+        if: steps.run.outputs.id
+        env:
+          PR: ${{ steps.run.outputs.pr }}
+          RUN: ${{ steps.run.outputs.id }}
+          RUN_DIR: ${{ runner.temp }}/pr-run
+        run: |
+          if [ "$(cat "$RUN_DIR/pr_number.txt" 2>/dev/null)" != "$PR" ]; then
+            echo "::notice::Run $RUN has no results for PR #$PR (expired, or another PR's); not promoting"
+            exit 0
+          fi
+          (cd "$RUN_DIR/results" && find . -maxdepth 2 -type f -name '*.json' -print0) |
+            while IFS= read -r -d '' f; do
+              mkdir -p "$ASV_DIR/results/${f%/*}" && cp "$RUN_DIR/results/$f" "$ASV_DIR/results/$f"
+            done
+          if python3 -m benchmarks.helpers._partition --check-complete; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Same path and key prefix the PR workflow restores; keyed per run so its
+      # prefix restore picks up the newest.
+      - name: Save them for PR runs
+        if: steps.durations.outputs.complete == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.ASV_DIR }}/results
+          key: asv-results-${{ runner.os }}-${{ github.run_id }}
