@@ -1,5 +1,8 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import numpy as np
-import polars as pl
 from numba import njit, prange, types
 from numba.typed import List
 
@@ -11,6 +14,9 @@ from uxarray.grid.intersections import (
     get_number_of_intersections,
 )
 from uxarray.utils.parallel import parallel_njit
+
+if TYPE_CHECKING:
+    import polars as pl
 
 DUMMY_EDGE_VALUE = [INT_FILL_VALUE, INT_FILL_VALUE, INT_FILL_VALUE]
 
@@ -83,6 +89,7 @@ def _zonal_face_weights_robust(
         DataFrame with columns ["face_index", "weight"], containing the per-face weights
         (as a fraction of the total length of intersection).
     """
+    import polars as pl
 
     # Special case: latitude_cart close to +1 or -1 (near poles)
     if np.isclose(latitude_cart, 1, atol=ERROR_TOLERANCE) or np.isclose(
@@ -202,6 +209,7 @@ def _get_zonal_face_interval(
     Intervals_df : pl.DataFrame
         a Polars DataFrame with columns ["start", "end"]
     """
+    import polars as pl
 
     face_lon_bound_left, face_lon_bound_right = face_latlon_bound[1]
 
