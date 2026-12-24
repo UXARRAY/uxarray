@@ -112,6 +112,9 @@ These user guides provide additional details about specific features in UXarray.
 `Reading & Working with Geometry Files <user-guide/from_file.ipynb>`_
  Load and work with geometry files (i.e. Shapefile, GeoJSON)
 
+`Numerical Accuracy <user-guide/accuracy.rst>`_
+ Constants, tolerances, and options that affect numerical accuracy
+
 .. toctree::
    :hidden:
 
@@ -142,3 +145,4 @@ These user guides provide additional details about specific features in UXarray.
    user-guide/healpix.ipynb
    user-guide/holoviz.ipynb
    user-guide/from_file.ipynb
+   user-guide/accuracy.rst
