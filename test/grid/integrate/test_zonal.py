@@ -644,6 +644,7 @@ class TestBandOverlapArea:
             ([10.0, 15.0, 35.0, 30.0], [-8.0, 9.0, 7.0, -6.0]),
             ([80.0, 80.0, 80.0, 80.0], [45.0, 135.0, 225.0, 315.0]),
             ([-90.0, -80.0, -80.0], [0.0, 90.0, 0.0]),
+            ([70.0, 70.0, 60.0], [20.0, 200.0, 110.0]),  # edge (nearly) over the pole
         ],
     )
     def test_invariant_under_node_scaling(self, lat, lon):
@@ -658,3 +659,156 @@ class TestBandOverlapArea:
                            (-90.0, -85.0), (-84.0, -81.0)]:
             expected = _band_area(fe, lat0, lat1)
             assert _band_area(scaled, lat0, lat1) == pytest.approx(expected, rel=1e-12, abs=1e-15)
+
+    @staticmethod
+    def _triangle_area(v):
+        """Area of a spherical triangle (Van Oosterom-Strackee)."""
+        a, b, c = v
+        return abs(2 * np.arctan2(a @ np.cross(b, c), 1 + a @ b + b @ c + c @ a))
+
+    @staticmethod
+    def _over_pole_triangle(hemisphere, reverse, offset=0.0):
+        """Triangle whose edge AB runs over the pole (offset 0) or ``offset`` rad beside it.
+
+        A = (70, 20), B = (70, 200) and C = (60, 110), mirrored for the south.
+        With ``offset == 0``, B is built as ``(-x_A, -y_A, z_A)`` so the arc
+        crosses the pole exactly.
+        """
+        a = _face_edges(np.array([70.0]), np.array([20.0]))[0, 0]
+        if offset == 0.0:
+            b = np.array([-a[0], -a[1], a[2]])
+        else:
+            dlon = np.rad2deg(2 * offset / np.cos(np.deg2rad(70.0)))
+            b = _face_edges(np.array([70.0]), np.array([200.0 + dlon]))[0, 0]
+        c = _face_edges(np.array([60.0]), np.array([110.0]))[0, 0]
+        v = np.array([a, b, c])
+        v[:, 2] *= hemisphere
+        if (hemisphere < 0) != reverse:
+            v = v[::-1]
+        return np.stack([v, np.roll(v, -1, axis=0)], axis=1)
+
+    @pytest.mark.parametrize("hemisphere", [1.0, -1.0])
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_edge_across_pole(self, hemisphere, reverse):
+        """An edge running straight over the pole turns by pi there.
+
+        Regression test: the face once got 0.645 for the 60-86 band (its whole
+        area is 0.189), zero or the full cap near the pole, and a result that
+        depended on the vertex order. The face covers half of every polar cap
+        down to 85 deg, since its other two edges stay below 73 deg.
+        """
+        fe = self._over_pole_triangle(hemisphere, reverse)
+        face_area = self._triangle_area(fe[:, 0])
+
+        def band(a, b):
+            return _band_area(fe, *sorted((hemisphere * a, hemisphere * b)))
+
+        half_cap = _zone_area(86.0, 90.0) / 2
+        assert band(60.0, 86.0) == pytest.approx(face_area - half_cap, rel=1e-12)
+        assert band(85.0, 90.0) == pytest.approx(_zone_area(85.0, 90.0) / 2, rel=1e-12)
+        assert band(89.9, 90.0) == pytest.approx(_zone_area(89.9, 90.0) / 2, rel=1e-9)
+        assert band(-90.0, 90.0) == pytest.approx(face_area, rel=1e-12)
+        assert band(0.0, 60.0) == 0.0
+
+    @pytest.mark.parametrize("hemisphere", [1.0, -1.0])
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("offset", [1e-9, -1e-9, 1e-14, -1e-14])
+    def test_edge_beside_pole(self, hemisphere, reverse, offset):
+        """An edge passing just beside the pole matches the one across it.
+
+        The arc no longer touches the pole, so it takes the ordinary edge path,
+        with the pole on either side of it (inside the face or not). Its band
+        piece has a midpoint that rounds onto the pole, which once left the band
+        looking untouched and returned 0 or the full cap.
+        """
+        fe = self._over_pole_triangle(hemisphere, reverse, offset)
+        exact = self._over_pole_triangle(hemisphere, reverse)
+
+        for lat0, lat1 in [(86.0, 90.0), (89.9, 90.0), (60.0, 86.0), (-90.0, 90.0)]:
+            lat0, lat1 = sorted((hemisphere * lat0, hemisphere * lat1))
+            expected = _band_area(exact, lat0, lat1)
+            # Moving B by `offset` moves the face boundary by at most that much
+            # along edges no longer than ~3 rad.
+            assert abs(_band_area(fe, lat0, lat1) - expected) <= 3 * abs(offset) + 1e-14
+
+    @pytest.mark.parametrize("hemisphere", [1.0, -1.0])
+    def test_enclosed_pole_from_boundary(self, hemisphere):
+        """Which pole a face encloses does not depend on where its vertices sit.
+
+        Regression test: the enclosed pole used to be chosen from the sign of
+        the vertices' summed z, so subdividing the edges of the long spike below
+        until most vertices were in the opposite hemisphere dropped the polar
+        cap from the face. The cap above 88 deg lies entirely inside the face.
+        """
+        lat = np.array([85.0, 85.0, 85.0, -60.0])
+        lon = np.array([0.0, 120.0, 240.0, 300.0])
+        fe = _face_edges(hemisphere * lat, lon)
+        if hemisphere < 0:
+            fe = fe[::-1, ::-1]
+        v = fe[:, 0]
+        # Subdivide the spike's two edges with points on their great circles.
+        spike = 2 if hemisphere > 0 else 0
+        t = np.linspace(0.0, 1.0, 42)[1:-1]
+        p, q = v[spike + 1], v[(spike + 2) % 4]
+        new = np.outer(1 - t, p) + np.outer(t, q)
+        new /= np.linalg.norm(new, axis=1)[:, None]
+        new = new[hemisphere * new[:, 2] < 0]
+        sub = np.concatenate([v[: spike + 2], new, v[spike + 2 :]])
+        assert hemisphere * v[:, 2].sum() > 0
+        assert hemisphere * sub[:, 2].sum() < 0
+        fe_sub = np.stack([sub, np.roll(sub, -1, axis=0)], axis=1)
+        fe_rev = fe_sub[::-1, ::-1]
+
+        cap = _band_area(fe, *sorted((hemisphere * 88.0, hemisphere * 90.0)))
+        assert cap == pytest.approx(_zone_area(88.0, 90.0), rel=1e-12)
+        for lat0, lat1 in [(88.0, 90.0), (80.0, 89.0), (-90.0, 90.0), (-30.0, 60.0)]:
+            lat0, lat1 = sorted((hemisphere * lat0, hemisphere * lat1))
+            expected = _band_area(fe, lat0, lat1)
+            assert _band_area(fe_sub, lat0, lat1) == pytest.approx(expected, rel=1e-12)
+            assert _band_area(fe_rev, lat0, lat1) == pytest.approx(expected, rel=1e-12)
+
+    @pytest.mark.parametrize(
+        "grid_path",
+        [
+            ("ugrid", "outRLL1deg", "outRLL1deg.ug"),
+            ("mpas", "QU", "mesh.QU.1920km.151026.nc"),
+            ("ugrid", "ov_RLL10deg_CSne4", "ov_RLL10deg_CSne4.ug"),
+        ],
+    )
+    def test_enclosed_pole_agrees_with_point_in_face(self, gridpath, grid_path):
+        """The pole a face winds around is the one the point-in-face test finds inside it.
+
+        Faces with the pole on their boundary are left out: the point-in-face
+        classifier reports those as on a vertex or edge, and the band overlap
+        then covers only the face's interior angle at the pole.
+        """
+        from uxarray.grid.point_in_face import (
+            _LOC_INSIDE,
+            _LOC_OUTSIDE,
+            _classify_polygon_nodes,
+        )
+
+        grid = ux.open_grid(gridpath(*grid_path))
+        bounds = grid.face_bounds_lat.values
+        faces = np.nonzero((bounds[:, 1] >= 89.0) | (bounds[:, 0] <= -89.0))[0]
+        n_nodes = grid.n_nodes_per_face.values
+        conn = grid.face_node_connectivity.values
+        node_xyz = (grid.node_x.values, grid.node_y.values, grid.node_z.values)
+        edges = _get_cartesian_face_edge_nodes_array_subset(
+            faces, conn, n_nodes, grid.n_max_face_nodes, *node_xyz
+        )
+        checked = 0
+        for k, f in enumerate(faces):
+            fe = edges[k, : n_nodes[f]]
+            for pole in (1.0, -1.0):
+                loc = _classify_polygon_nodes(
+                    (0.0, 0.0, pole), conn[f, : n_nodes[f]], *node_xyz
+                )
+                if loc not in (_LOC_INSIDE, _LOC_OUTSIDE):
+                    continue
+                inside = loc == _LOC_INSIDE
+                lat0, lat1 = sorted((pole * 89.9999, pole * 90.0))
+                cap = _band_area(fe, lat0, lat1)
+                assert cap == pytest.approx(_zone_area(lat0, lat1) if inside else 0.0, rel=1e-9, abs=1e-15)
+                checked += 1
+        assert checked > 0
