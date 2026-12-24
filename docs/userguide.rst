@@ -37,6 +37,9 @@ These user guides provide detailed explanations of the core functionality in UXa
 `Loading Data using Dask <user-guide/parallel-load-ux-with-dask.ipynb>`_
  Read data with chunking and/or in parallel
 
+`Saving Data to Files <user-guide/save-to-file.ipynb>`_
+ Save a dataset and its grid, then read them back in
+
 `Plotting <user-guide/plotting.ipynb>`_
  Visualize unstructured grid datasets using UXarray's plotting API
 
@@ -100,6 +103,9 @@ Supplementary Guides
 
 These user guides provide additional details about specific features in UXarray.
 
+`Accurate Spherical Geometry <user-guide/spherical-geometry-accuracy.ipynb>`_
+ How UXarray uses compensated arithmetic to avoid catastrophic cancellation in cross-product and point-in-polygon operations
+
 `Working with HEALPix Grids <user-guide/healpix.ipynb>`_
  Use UXarray with HEALPix
 
@@ -117,6 +123,7 @@ These user guides provide additional details about specific features in UXarray.
    user-guide/grid-formats.rst
    user-guide/data-structures.ipynb
    user-guide/parallel-load-ux-with-dask.ipynb
+   user-guide/save-to-file.ipynb
    user-guide/plotting.ipynb
    user-guide/mpl.ipynb
    user-guide/advanced-plotting.ipynb
@@ -135,6 +142,7 @@ These user guides provide additional details about specific features in UXarray.
    user-guide/dual-mesh.ipynb
    user-guide/structured.ipynb
    user-guide/from-points.ipynb
+   user-guide/spherical-geometry-accuracy.ipynb
    user-guide/healpix.ipynb
    user-guide/holoviz.ipynb
    user-guide/from_file.ipynb
