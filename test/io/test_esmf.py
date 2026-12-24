@@ -25,6 +25,19 @@ def test_read_esmf(gridpath):
     for conn in conns:
         assert conn in uxgrid._ds
 
+def test_read_esmf_element_area(gridpath):
+    """``elementArea`` in radians^2 is used as ``face_areas``."""
+    grid_file = gridpath("esmf", "ne30", "ne30pg3.grid.nc")
+    with xr.open_dataset(grid_file) as ds:
+        element_area = ds["elementArea"].values
+
+    uxgrid = ux.open_grid(grid_file)
+    assert "face_areas" in uxgrid._ds
+    np.testing.assert_array_equal(uxgrid.face_areas.values, element_area)
+    np.testing.assert_allclose(
+        uxgrid.face_areas.values, uxgrid.compute_face_areas(), rtol=1e-10
+    )
+
 def test_read_esmf_dataset(gridpath, datasetpath):
     """Tests the constructing of a UxDataset from an ESMF Grid and Data
     File."""
