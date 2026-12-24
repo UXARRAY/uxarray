@@ -8,7 +8,10 @@ import numpy.testing as nt
 
 import uxarray as ux
 from uxarray.constants import ERROR_TOLERANCE
+from uxarray.core.zonal import _build_zonal_line_operator, _compute_face_band_weights
 from uxarray.errors import DataCenteringError
+from uxarray.grid.integrate import _zonal_face_weights
+from uxarray.grid.utils import _get_cartesian_face_edge_nodes_array_subset
 
 class TestZonalCSne30:
 
@@ -123,6 +126,96 @@ class TestZonalCSne30:
 
         assert np.issubdtype(res.dtype, np.floating)
         assert np.isnan(res.sel(latitudes=-90)).item()
+
+def _reference_non_conservative_zonal_mean(uxda, latitudes):
+    """Per-latitude loop that the operator-based implementation replaced.
+
+    Kept as an oracle: computes each latitude's candidate faces and weights,
+    then reduces the eager data one latitude at a time.
+    """
+    grid = uxda.uxgrid
+    face_axis = uxda.get_axis_num("n_face")
+    data = np.moveaxis(np.asarray(uxda.values), face_axis, -1)
+    if np.issubdtype(data.dtype, np.integer) or np.issubdtype(data.dtype, np.bool_):
+        result_dtype = np.float64
+    else:
+        result_dtype = data.dtype
+    result = np.full(data.shape[:-1] + (len(latitudes),), np.nan, dtype=result_dtype)
+
+    fnc = grid.face_node_connectivity.values
+    n_nodes = grid.n_nodes_per_face.values
+    node_xyz = (grid.node_x.values, grid.node_y.values, grid.node_z.values)
+    bounds = grid.bounds.values
+
+    for i, lat in enumerate(latitudes):
+        faces = grid.get_faces_at_constant_latitude(lat)
+        if faces.size == 0:
+            continue
+        fe = _get_cartesian_face_edge_nodes_array_subset(
+            faces, fnc, n_nodes, grid.n_max_face_nodes, *node_xyz
+        )
+        z = np.sin(np.deg2rad(lat))
+        w = _zonal_face_weights(fe, bounds[faces], n_nodes[faces], z)
+        total = w.sum()
+        if total == 0.0 or not np.isfinite(total):
+            continue
+        result[..., i] = (data[..., faces] * w).sum(axis=-1) / total
+
+    return np.moveaxis(result, -1, face_axis)
+
+
+class TestNonConservativeZonalMeanOperator:
+    latitudes = np.linspace(-90, 90, 181)
+
+    @pytest.mark.parametrize(
+        "chunks, dtype",
+        [
+            (None, np.float64),
+            ({"time": 1, "n_face": 1350}, np.float32),
+            ({"time": 3, "n_face": -1}, np.float64),
+        ],
+        ids=["numpy", "dask_float32_split_faces", "dask_whole_faces"],
+    )
+    def test_matches_reference(self, chunks, dtype):
+        """Matches the per-latitude reference, including NaN placement.
+
+        The NaN sits in a face that has weight 0 at some latitude (it only
+        touches it), so that latitude must still come out NaN. The dask cases
+        put ``n_face`` first, which covers the output axis placement. They
+        cover both dask paths: ``n_face`` split over several chunks (summed
+        per-chunk partials, float32 kept) and ``n_face`` in one chunk with
+        several time steps per block (the kernel's loop order for blocks
+        whose time axis is contiguous in memory).
+        """
+        uxda = ux.tutorial.open_dataset("outCSne30-timeseries")["psi"].astype(dtype)
+        operator, _ = _build_zonal_line_operator(uxda.uxgrid, self.latitudes)
+        nan_face = operator.indices[np.flatnonzero(operator.data == 0.0)[0]]
+        uxda[1, nan_face] = np.nan
+
+        if chunks is not None:
+            uxda = uxda.transpose("n_face", "time").chunk(chunks)
+
+        res = uxda.zonal_mean(lat=(-90, 90, 1))
+        expected = _reference_non_conservative_zonal_mean(uxda, self.latitudes)
+
+        assert res.dims == tuple("latitudes" if d == "n_face" else d for d in uxda.dims)
+        assert isinstance(res.data, da.Array) == (chunks is not None)
+        assert res.dtype == dtype
+        rtol = 1e-12 if dtype == np.float64 else 1e-6
+        nt.assert_allclose(res.values, expected, rtol=rtol, atol=0, equal_nan=True)
+
+    def test_graph_size_independent_of_latitude_count(self):
+        """Dask input gets the same graph for 19 latitudes as for 181."""
+        uxda = ux.tutorial.open_dataset("outCSne30-timeseries")["psi"].chunk({"time": 1})
+
+        graphs = [
+            uxda.zonal_mean(lat=(-90, 90, step)).data.__dask_graph__()
+            for step in (10, 1)
+        ]
+
+        assert len(graphs[0].layers) == len(graphs[1].layers)
+        assert len(graphs[0]) == len(graphs[1])
+
 
 def test_mismatched_dims():
     uxgrid = ux.Grid.from_healpix(zoom=0)
@@ -398,6 +491,3 @@ class TestZonalAnomaly:
             uxda.zonal_anomaly(lat=[42.0])  # too few edges
         with pytest.raises(ValueError, match="monotonic"):
             uxda.zonal_anomaly(lat=[10.0, -10.0, 30.0])
-
-
-from uxarray.core.zonal import _compute_face_band_weights  # noqa: E402
