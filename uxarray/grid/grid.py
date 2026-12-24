@@ -405,6 +405,9 @@ class Grid:
             Path to grid file
         backend : str, default='geopandas'
             Backend to use to read the file, xarray or geopandas.
+        **kwargs
+            In geopandas backend, additional keyword arguments are silently discarded;
+            in xarray backend, they are passed to ``xarray.open_dataset``.
 
         Examples
         --------
@@ -446,9 +449,10 @@ class Grid:
 
         # determine grid/mesh specification
         if backend == "geopandas":
-            if str(filename).endswith(".shp"):
+            ext = os.path.splitext(filename)[1].lower()
+            if ext == ".shp":
                 source_grid_spec = "Shapefile"
-            elif str(filename).endswith(".geojson"):
+            elif ext == ".geojson":
                 source_grid_spec = "GeoJSON"
             else:
                 source_grid_spec = "OtherGeoFormat"
@@ -466,6 +470,10 @@ class Grid:
             )
 
         return cls(grid_ds, source_grid_spec, source_dims_dict)
+
+    _GEOPANDAS_FILE_EXTENSIONS = frozenset({".shp", ".geojson"})
+    # Known geopandas file extensions, used by open_grid() to decide
+    # when to dispatch to Grid.from_file(..., backend='geopandas').
 
     @classmethod
     def from_points(
@@ -3138,7 +3146,8 @@ class Grid:
         points : array_like, shape (N, 2) or (2,) or shape (N, 3) or (3,)
             Query point(s) to locate on the grid.
             - If last dimension is 2, interpreted as (longitude, latitude) in **degrees**.
-            - If last dimension is 3, interpreted as Cartesian coordinates on the unit sphere: (x, y, z).
+            - If last dimension is 3, interpreted as Cartesian coordinates (x, y, z). They need not lie on the
+              unit sphere: any finite, nonzero vector is accepted and this method normalizes it internally.
             You may pass a single point (shape `(2,)` or `(3,)`) or multiple points (shape `(N, 2)` or `(N, 3)`).
         return_counts : bool, default=True
             - If True, returns a tuple `(face_indices, counts)`.
