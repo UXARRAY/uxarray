@@ -108,50 +108,44 @@ class Gradient(DatasetBenchmark):
 
 
 class Difference(DatasetBenchmark):
-    """Face-to-edge ``difference()`` on one row, on 12 stacked time steps in
-    memory, and on the same 12 steps chunked one per time step."""
-
-    param_names = DatasetBenchmark.param_names + ['layout']
-    params = DatasetBenchmark.params + [['single', 'stacked', 'dask']]
-
-    n_time = 12
-
-    def setup(self, resolution, layout):
-        super().setup(resolution)
+    def setup(self, resolution, *args, **kwargs):
+        super().setup(resolution, *args, **kwargs)
         uxgrid = self.uxds.uxgrid
         # Connectivity is cached on the grid; build it so no sample pays for it
         _ = uxgrid.edge_face_connectivity
 
-        # Compile the kernels on the coarsest grid: asv builds a fresh
-        # environment per commit, so numba's on-disk cache starts empty.
-        warm = self.cached_dataset(*file_path_dict[OQU_RESOLUTIONS[0]])[data_var]
-        _ = warm.difference()
-        _ = ux.UxDataArray(np.stack([warm.values] * 2), dims=('time', 'n_face'),
-                           uxgrid=warm.uxgrid).difference()
+        # 12 time steps: in memory they run the threaded kernel, and chunked one
+        # per step they run the serial kernel once per chunk.
+        base = self.uxds[data_var].values
+        self.stacked = ux.UxDataArray(
+            np.broadcast_to(base, (12,) + base.shape).copy(),
+            dims=('time', 'n_face'), uxgrid=uxgrid,
+        )
+        self.chunked = self.stacked.chunk({'time': 1})
 
-        base = self.uxds[data_var]
-        if layout == 'single':
-            self.uxda = base
-        else:
-            self.uxda = ux.UxDataArray(
-                np.broadcast_to(base.values, (self.n_time,) + base.shape).copy(),
-                dims=('time', 'n_face'), uxgrid=uxgrid,
-            )
-            if layout == 'dask':
-                self.uxda = self.uxda.chunk({'time': 1})
-                _ = self.uxda.difference().compute()
+        # Compiles both kernels: asv builds a fresh environment per commit
+        _ = self.stacked.difference()
+        _ = self.chunked.difference().compute()
 
-    def time_difference(self, resolution, layout):
-        self.uxda.difference().compute()
+    def time_difference(self, resolution):
+        self.uxds[data_var].difference()
 
-    def track_peakmem_difference(self, resolution, layout):
-        """Transient high-water allocation of ``difference()``, output included.
+    def time_difference_stacked(self, resolution):
+        self.stacked.difference()
+
+    def time_difference_chunked(self, resolution):
+        """Lazy input: graph build plus compute."""
+        self.chunked.difference().compute()
+
+    def track_peakmem_difference(self, resolution):
+        """Transient high-water allocation of ``difference()`` on the 12 stacked
+        steps, output included.
 
         Held to one numba thread, as tracing serializes ``parallel=True``
         kernels on tracemalloc's allocator lock.
         """
         with numba_threads(1):
-            return peak_allocated(lambda: self.uxda.difference().compute())
+            return peak_allocated(lambda: self.stacked.difference())
 
     track_peakmem_difference.unit = "bytes"
 
