@@ -773,13 +773,6 @@ class Grid:
         any missing arrays are otherwise automatically constructed
         upon first access, using the default method ("cartesian average").
 
-        .. warning::
-            Known issues: (1) "welzl" method currently gives the wrong face_x/y/z
-            (but lon and lat are correct), and (2) if face_x/y/z exist,
-            the default ("cartesian average") method reuses them instead of recomputing,
-            and infers face_lon/lat from the re-used values.
-            See: https://github.com/UXARRAY/uxarray/issues/1954.
-
         Parameters
         ----------
         method : str, default="cartesian average"

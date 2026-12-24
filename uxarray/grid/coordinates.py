@@ -239,7 +239,7 @@ def _populate_face_centroids(grid, repopulate=False):
         n_nodes_per_face = grid.n_nodes_per_face.values
 
         # Construct the centroids if there are none stored
-        if "face_x" not in grid._ds:
+        if "face_x" not in grid._ds or repopulate:
             centroid_x, centroid_y, centroid_z = _construct_face_centroids(
                 node_x, node_y, node_z, face_nodes, n_nodes_per_face
             )
@@ -518,7 +518,9 @@ def _populate_face_centerpoints(grid, repopulate=False):
             node_lon, node_lat, face_nodes, n_nodes_per_face
         )
     # get the cartesian coordinates of the centerpoints
-    ctrpt_x, ctrpt_y, ctrpt_z = _lonlat_rad_to_xyz(centerpoint_lon, centerpoint_lat)
+    ctrpt_x, ctrpt_y, ctrpt_z = _lonlat_rad_to_xyz(
+        np.deg2rad(centerpoint_lon), np.deg2rad(centerpoint_lat)
+    )
 
     # set the grid variables for centerpoints
     if "face_lon" not in grid._ds or repopulate:

@@ -140,3 +140,35 @@ def test_face_centerpoint():
 
     nt.assert_array_almost_equal(ctr_lon, uxgrid.face_lon.values[0], decimal=2)
     nt.assert_array_almost_equal(ctr_lat, uxgrid.face_lat.values[0], decimal=2)
+
+def test_construct_face_centers_overwrites_all_coordinates():
+    """Switching the method must not leave or reuse coordinates of the previous one."""
+    # an obtuse triangle, so the two methods give different centers
+    points = np.array([(0.0, 0.0), (10.0, 0.0), (1.0, 1.0)])
+    uxgrid = ux.open_grid(points, latlon=True)
+
+    x, y, z = _normalize_xyz(
+        uxgrid.node_x.values.mean(),
+        uxgrid.node_y.values.mean(),
+        uxgrid.node_z.values.mean(),
+    )
+    average = (np.rad2deg(np.arctan2(y, x)), np.rad2deg(np.arcsin(z)))
+    # the smallest circle has the longest edge as its diameter
+    welzl = (5.0, 0.0)
+
+    for method, (lon, lat) in (
+        ("cartesian average", average),
+        ("welzl", welzl),
+        ("cartesian average", average),
+    ):
+        uxgrid.construct_face_centers(method=method)
+
+        nt.assert_allclose(
+            [uxgrid.face_lon.item(), uxgrid.face_lat.item()], [lon, lat], atol=1e-12
+        )
+        lon, lat = np.deg2rad([lon, lat])
+        nt.assert_allclose(
+            [uxgrid.face_x.item(), uxgrid.face_y.item(), uxgrid.face_z.item()],
+            [np.cos(lon) * np.cos(lat), np.sin(lon) * np.cos(lat), np.sin(lat)],
+            atol=1e-12,
+        )
