@@ -33,10 +33,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2  # setup-uv doesn't publish major-version tags
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Create environment
         run: |
@@ -97,10 +99,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      issues: write
+      issues: write # `gh issue create/edit` below
     steps:
       - name: checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Create or update failure issue
         shell: bash
@@ -109,9 +113,9 @@ jobs:
           template=$(cat .github/min-deps-failure-issue-template.md)
 
           # Replace placeholders
-          issue_body="${template//\{\{WORKFLOW\}\}/${{ github.workflow }}}"
-          issue_body="${issue_body//\{\{RUN_ID\}\}/${{ github.run_id }}}"
-          issue_body="${issue_body//\{\{RUN_URL\}\}/${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}}"
+          issue_body="${template//\{\{WORKFLOW\}\}/${GITHUB_WORKFLOW}}"
+          issue_body="${issue_body//\{\{RUN_ID\}\}/${GITHUB_RUN_ID}}"
+          issue_body="${issue_body//\{\{RUN_URL\}\}/${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}}"
           issue_body="${issue_body//\{\{DATE\}\}/$(date -u)}"
 
           # Prefix used for identity/matching; date suffix is for display only
@@ -145,6 +149,7 @@ jobs:
     needs: [min-deps, failure-issue]
     if: ${{ always() && needs.min-deps.outputs.testresults != 'success' }}
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: make sure to report a failed workflow
         run: |

@@ -2,7 +2,7 @@ name: ASV Benchmarking (PR)
 
 # This workflow runs untrusted fork code, so it only gets a read-only token and
 # no write access. It must NOT post comments itself (forks get a read-only token
-# -> 403). Instead it uploads the results + PR number as an artifact, and the
+# -> 403). Instead it uploads the results as an artifact, and the
 # separate asv-benchmarking-comment.yml (triggered via workflow_run) posts the
 # comment with the repo's write token. See issue #1547.
 permissions:
@@ -26,6 +26,21 @@ on:
         required: false
         default: "4"
 
+# One benchmark run per PR: a new push cancels the one in progress. Every other
+# run gets a group of its own, so it can never cancel a real benchmark: runs the
+# job `if` skips (labelling a PR without run-benchmark), labelling an already
+# benchmarked PR with something else (which still re-runs, as before), and
+# workflow_dispatch runs (which may differ only in their inputs).
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{
+    github.event_name == 'pull_request'
+    && contains(github.event.pull_request.labels.*.name, 'run-benchmark')
+    && (github.event.action != 'labeled' || github.event.label.name == 'run-benchmark')
+    && format('pr-{0}', github.event.pull_request.number)
+    || github.run_id }}
+  cancel-in-progress: true
+
 env:
   PR_HEAD_LABEL: ${{ github.event.pull_request.head.label }}
   ASV_DIR: "./benchmarks"
@@ -44,9 +59,10 @@ jobs:
       shards: ${{ steps.plan.outputs.shards }}
     steps:
       - &checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Record CPU topology
         # A diagnostic; never fail the job over it.
@@ -55,7 +71,7 @@ jobs:
 
       - &conda
         name: Set up Conda environment
-        uses: mamba-org/setup-micromamba@v3
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
         with:
           environment-file: ${{env.CONDA_ENV_FILE}}
           cache-environment: true
@@ -87,14 +103,14 @@ jobs:
       # solve. No restore-keys: asv reuses a restored env without checking it.
       - &asv-env
         name: Cache asv's benchmark environment
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.ASV_DIR }}/env
           key: "asv-env-${{runner.os}}-${{runner.arch}}-${{hashFiles(env.CONDA_ENV_FILE, 'benchmarks/asv.conf.json')}}"
 
       - &fixtures
         name: Cache the benchmark fixtures
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.ASV_DIR }}/oQU*.nc
@@ -107,7 +123,7 @@ jobs:
       # wheels setup builds would be lost; cache them (a few MB) for the shards.
       - &wheels
         name: Cache the built wheels
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.ASV_DIR }}/env/*/asv-build-cache
           key: asv-wheels-${{ runner.os }}-${{ github.run_id }}
@@ -116,7 +132,7 @@ jobs:
       # splits by count. Restore-only: the merge job saves the updated tree. A
       # PR's first run falls back to main's, saved by asv-benchmarking.yml.
       - name: Restore recorded durations
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.ASV_DIR }}/results
           key: asv-results-${{ runner.os }}-${{ github.run_id }}
@@ -145,7 +161,7 @@ jobs:
 
       # The whole tree, not just benchmarks.json, so shards weigh the same durations.
       - name: Upload the discovered suite
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: asv-plan
           path: ${{ env.ASV_DIR }}/results
@@ -167,7 +183,7 @@ jobs:
       - *wheels
 
       - name: Download the discovered suite
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: asv-plan
           path: plan
@@ -204,7 +220,7 @@ jobs:
 
       - name: Upload shard results
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: asv-shard-${{ matrix.shard }}
           path: ${{ env.ASV_DIR }}/results.shard${{ matrix.shard }}
@@ -222,7 +238,7 @@ jobs:
 
       # No merge-multiple: the shards' results files share names.
       - name: Download the shards
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: asv-shard-*
           path: shards
@@ -245,20 +261,15 @@ jobs:
       # Keyed per run so setup's prefix restore picks up the newest.
       - name: Save recorded durations for the next run
         if: always()
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.ASV_DIR }}/results
           key: asv-results-${{ runner.os }}-${{ github.run_id }}
 
-      - name: Save PR number
-        if: always()
-        run: echo "${{ github.event.pull_request.number }}" > ${{ env.ASV_DIR }}/pr_number.txt
-
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: asv-benchmark-results-${{ runner.os }}
           path: |
             ${{ env.ASV_DIR }}/results
             ${{ env.ASV_DIR }}/asv_compare_results.txt
-            ${{ env.ASV_DIR }}/pr_number.txt
