@@ -389,6 +389,28 @@ def test_merge_rejects_nonconsecutive_repeated_face_corner():
         _merge_coincident_grid_ds_nodes(grid_ds)
 
 
+def test_merge_collapses_face_with_fill_mid_row():
+    """Fill in the middle of a row is padding, not the end of the face.
+
+    Reading only the first n_valid slots would take the fill for a corner and
+    drop the last real one (node 3 here).
+    """
+    fv = INT_FILL_VALUE
+    grid_ds = xr.Dataset(
+        {
+            "node_lon": ("n_node", [0.0, 1.0, 1.0, 0.0]),
+            "node_lat": ("n_node", [0.0, 0.0, 0.0, 1.0]),
+            "face_node_connectivity": (
+                ("n_face", "n_max_face_nodes"),
+                [[0, fv, 1, 2, 3]],
+            ),
+        }
+    )
+
+    merged = _merge_coincident_grid_ds_nodes(grid_ds)
+    nt.assert_equal(merged["face_node_connectivity"].values, [[0, 1, 3, fv, fv]])
+
+
 def test_bowtie_merge_opt_out_reaches_grid_constructor(tmp_path):
     dataset = xr.Dataset(
         {
