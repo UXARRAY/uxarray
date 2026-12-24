@@ -3146,7 +3146,8 @@ class Grid:
         points : array_like, shape (N, 2) or (2,) or shape (N, 3) or (3,)
             Query point(s) to locate on the grid.
             - If last dimension is 2, interpreted as (longitude, latitude) in **degrees**.
-            - If last dimension is 3, interpreted as Cartesian coordinates on the unit sphere: (x, y, z).
+            - If last dimension is 3, interpreted as Cartesian coordinates (x, y, z). They need not lie on the
+              unit sphere: any finite, nonzero vector is accepted and this method normalizes it internally.
             You may pass a single point (shape `(2,)` or `(3,)`) or multiple points (shape `(N, 2)` or `(N, 3)`).
         return_counts : bool, default=True
             - If True, returns a tuple `(face_indices, counts)`.

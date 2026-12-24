@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -7,7 +8,7 @@ import numpy as np
 from uxarray.constants import INT_FILL_VALUE
 from uxarray.errors import DimensionError
 from uxarray.grid.bounds import (
-    _construct_face_bounds_array,
+    _construct_face_bounds_array_gca,
     _face_bounds_lat_degrees,
     _face_bounds_lon_degrees,
     _faces_with_nodes_within_box,
@@ -38,8 +39,8 @@ class GridSubsetAccessor:
         methods_heading += "  * bounding_box(lon_bounds, lat_bounds)\n"
         methods_heading += "  * constant_latitude(lat, lon_range)\n"
         methods_heading += "  * constant_longitude(lon, lat_range)\n"
-        methods_heading += "  * constant_latitude_interval(lats)\n"
-        methods_heading += "  * constant_longitude_interval(lons)\n"
+        methods_heading += "  * latitude_interval(lats)\n"
+        methods_heading += "  * longitude_interval(lons)\n"
 
         return prefix + methods_heading
 
@@ -104,11 +105,6 @@ class GridSubsetAccessor:
         tree = self._get_tree(coords, element)
 
         ind = tree.query_radius(coords, r)
-
-        if len(ind) == 0:
-            raise ValueError(
-                f"No elements founding within the bounding circle with radius {r} when querying {element}"
-            )
 
         return self._index_grid(ind, element, inverse_indices)
 
@@ -177,11 +173,6 @@ class GridSubsetAccessor:
         tuple[uxarray.Grid, numpy.ndarray], optional
             If return_face_indices=True, returns a tuple of (grid_subset, face_indices)
 
-        Raises
-        ------
-        ValueError
-            If no intersections are found at the specified latitude.
-
         Examples
         --------
         >>> # Extract grid at 25° latitude
@@ -200,9 +191,6 @@ class GridSubsetAccessor:
         faces = self.uxgrid.get_faces_at_constant_latitude(
             lat,
         )
-
-        if len(faces) == 0:
-            raise ValueError(f"No intersections found at lat={lat}.")
 
         grid_at_constant_lat = self.uxgrid.isel(
             n_face=faces, inverse_indices=inverse_indices
@@ -244,11 +232,6 @@ class GridSubsetAccessor:
         tuple[uxarray.Grid, numpy.ndarray], optional
             If return_face_indices=True, returns a tuple of (grid_subset, face_indices)
 
-        Raises
-        ------
-        ValueError
-            If no intersections are found at the specified longitude.
-
         Examples
         --------
         >>> # Extract grid at 0° longitude (Prime Meridian)
@@ -267,9 +250,6 @@ class GridSubsetAccessor:
             lon,
         )
 
-        if len(faces) == 0:
-            raise ValueError(f"No intersections found at lon={lon}")
-
         grid_at_constant_lon = self.uxgrid.isel(
             n_face=faces, inverse_indices=inverse_indices
         )
@@ -279,7 +259,7 @@ class GridSubsetAccessor:
         else:
             return grid_at_constant_lon
 
-    def constant_latitude_interval(
+    def latitude_interval(
         self,
         lats: tuple[float, float],
         return_face_indices: bool = False,
@@ -309,17 +289,12 @@ class GridSubsetAccessor:
         tuple[uxarray.Grid, numpy.ndarray], optional
             If return_face_indices=True, returns a tuple of (grid_subset, face_indices)
 
-        Raises
-        ------
-        ValueError
-            If no faces are found within the specified latitude interval.
-
         Examples
         --------
         >>> # Extract grid between 30°S and 30°N latitude
-        >>> cross_section = grid.subset.constant_latitude_interval(lats=(-30.0, 30.0))
+        >>> cross_section = grid.subset.latitude_interval(lats=(-30.0, 30.0))
         >>> # With face indices
-        >>> cross_section, faces = grid.subset.constant_latitude_interval(
+        >>> cross_section, faces = grid.subset.latitude_interval(
         ...     lats=(-30.0, 30.0), return_face_indices=True
         ... )
 
@@ -339,7 +314,7 @@ class GridSubsetAccessor:
         else:
             return grid_between_lats
 
-    def constant_longitude_interval(
+    def longitude_interval(
         self,
         lons: tuple[float, float],
         return_face_indices: bool = False,
@@ -368,17 +343,12 @@ class GridSubsetAccessor:
         tuple[uxarray.Grid, numpy.ndarray], optional
             If return_face_indices=True, returns a tuple of (grid_subset, face_indices)
 
-        Raises
-        ------
-        ValueError
-            If no faces are found within the specified longitude interval.
-
         Examples
         --------
         >>> # Extract grid between 0° and 45° longitude
-        >>> cross_section = grid.subset.constant_longitude_interval(lons=(0.0, 45.0))
+        >>> cross_section = grid.subset.longitude_interval(lons=(0.0, 45.0))
         >>> # With face indices
-        >>> cross_section, faces = grid.subset.constant_longitude_interval(
+        >>> cross_section, faces = grid.subset.longitude_interval(
         ...     lons=(0.0, 45.0), return_face_indices=True
         ... )
 
@@ -397,6 +367,42 @@ class GridSubsetAccessor:
             return grid_between_lons, faces
         else:
             return grid_between_lons
+
+    def constant_latitude_interval(
+        self,
+        lats: tuple[float, float],
+        return_face_indices: bool = False,
+        inverse_indices: list[str] | set[str] | bool = False,
+    ):
+        """Deprecated form of ``latitude_interval``. Use ``latitude_interval`` instead."""
+        warnings.warn(
+            "Grid.subset.constant_latitude_interval was deprecated "
+            "in December 2026 and may be removed in a future release. Use latitude_interval instead.",
+            FutureWarning,
+        )
+        return self.latitude_interval(
+            lats,
+            return_face_indices=return_face_indices,
+            inverse_indices=inverse_indices,
+        )
+
+    def constant_longitude_interval(
+        self,
+        lons: tuple[float, float],
+        return_face_indices: bool = False,
+        inverse_indices: list[str] | set[str] | bool = False,
+    ):
+        """Deprecated form of ``longitude_interval``. Use ``longitude_interval`` instead."""
+        warnings.warn(
+            "Grid.subset.constant_longitude_interval was deprecated "
+            "in December 2026 and may be removed in a future release. Use longitude_interval instead.",
+            FutureWarning,
+        )
+        return self.longitude_interval(
+            lons,
+            return_face_indices=return_face_indices,
+            inverse_indices=inverse_indices,
+        )
 
     def _get_tree(self, coords, tree_type):
         """Internal helper for obtaining the desired KDTree or BallTree."""
@@ -504,6 +510,6 @@ def _candidate_face_bounds(
     else:
         x, y, z = _lonlat_rad_to_xyz(np.deg2rad(lon), np.deg2rad(lat))
 
-    return _construct_face_bounds_array(
-        local_connectivity, n_nodes_per_face, x, y, z, lon, lat, False, None
+    return _construct_face_bounds_array_gca(
+        local_connectivity, n_nodes_per_face, x, y, z
     )

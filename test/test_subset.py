@@ -1,5 +1,6 @@
 import dask.array as da
 import numpy as np
+import xarray as xr
 import uxarray as ux
 import uxarray.grid.slice as slice_module
 from uxarray.grid.slice import _remap_dense, _remap_kernel, _remap_searchsorted
@@ -21,6 +22,12 @@ def test_repr(gridpath, datasetpath):
     assert "bounding_box" in da_repr
     assert "bounding_circle" in da_repr
     assert "nearest_neighbor" in da_repr
+
+    # dataset repr
+    ds_repr = uxds.subset.__repr__()
+    assert "bounding_box" in ds_repr
+    assert "bounding_circle" in ds_repr
+    assert "nearest_neighbor" in ds_repr
 
 
 def test_grid_face_isel(gridpath):
@@ -227,6 +234,33 @@ def test_da_subset_edge_centered(gridpath, datasetpath, method, kwargs):
     np.testing.assert_array_equal(res.values, uxda.values[edges])
 
 
+def test_subset_longitude_interval_wraparound():
+    """ensure that subset.longitude_interval treats min_lon > max_lon as indicating a wraparound."""
+    # Construct a simple grid with a few standalone triangles with basically the same shape;
+    # the important thing for this example is that they are spread out in longitude.
+    W = 5
+    H = 4
+    bottom_corners = [-100, -50, 0, 50, 100]
+    triangles = [[[x, 0], [x + W, 0], [x + W / 2, H]] for x in bottom_corners]
+    node_lon = [x for tri in triangles for x, y in tri]
+    node_lat = [y for tri in triangles for x, y in tri]
+    conn = [[i * 3, i * 3 + 1, i * 3 + 2] for i in range(len(triangles))]
+    grid = ux.Grid.from_topology(node_lon=node_lon, node_lat=node_lat, face_node_connectivity=conn)
+    # da with values == face index:
+    da = ux.UxDataArray(np.arange(grid.n_face), dims=["n_face"], uxgrid=grid)
+
+    # standard case: min_lon < max_lon, just select faces in that range.
+    assert set(da.subset.longitude_interval((-60, 60)).values) == {1,2,3}
+    assert set(da.subset.longitude_interval((-110, -90)).values) == {0}
+    assert set(da.subset.longitude_interval((-120, 120)).values) == {0,1,2,3,4}
+    assert da.subset.longitude_interval((120, 130)).size == 0
+
+    # wraparound case: min_lon > max_lon, select faces in the union of the two ranges.
+    assert set(da.subset.longitude_interval((60, -60)).values) == {0,4}
+    assert set(da.subset.longitude_interval((-90, -110)).values) == {1,2,3,4}
+    assert da.subset.longitude_interval((120, -120)).size == 0
+
+
 def test_empty_subset(gridpath, datasetpath):
     """ensure that subsetting methods still return a valid UXarray object even if subset is empty.
     (The resulting object should have size=0.)
@@ -235,13 +269,31 @@ def test_empty_subset(gridpath, datasetpath):
     uxds = ux.open_dataset(gridpath("ugrid", "quad-hexagon", "grid.nc"), datasetpath("ugrid", "quad-hexagon", "data.nc"))
     arr = uxds['t2m']
     min_lon = arr.uxgrid.face_lon.min().item()
-    definitely_out_of_bounds = (min_lon - 10, min_lon - 5)
-    # mostly just want to ensure this doesn't crash:
-    res = arr.subset.bounding_box(lon_bounds=definitely_out_of_bounds, lat_bounds=(-10, 10))
+    out_of_bounds_lon = (min_lon - 10, min_lon - 5)
+    # directly spot check one method explicitly, for easier debugging in case of crash:
+    res = arr.subset.bounding_box(lon_bounds=out_of_bounds_lon, lat_bounds=(-10, 10))
     assert isinstance(res, ux.UxDataArray)
     assert res.size == 0
     # should still have all the same dim names even if resulting subset is empty:
     assert set(res.dims) == set(arr.dims)
+    # more comprehensive loop across other methods:
+    min_lat = arr.uxgrid.face_lat.min().item()
+    out_of_bounds_lat = (min_lat - 10, min_lat - 5)
+    _method_kwarg_examples = [
+        ("bounding_box", {"lon_bounds": out_of_bounds_lon, "lat_bounds": out_of_bounds_lat}),
+        ("bounding_circle", {"center_coord": (out_of_bounds_lon[0], 0), "r": 2.0}),
+        ("constant_longitude", {"lon": out_of_bounds_lon[0]}),
+        ("constant_latitude", {"lat": out_of_bounds_lat[0]}),
+        ("longitude_interval", {"lons": out_of_bounds_lon}),
+        ("latitude_interval", {"lats": out_of_bounds_lat}),
+        # nothing for nearest_neighbor because nearest_neighbor result is never empty.
+    ]
+    for obj, type in [(uxds, ux.UxDataset), (arr, ux.UxDataArray), (arr.uxgrid, ux.Grid)]:
+        for method, kwargs in _method_kwarg_examples:
+            res = getattr(obj.subset, method)(**kwargs)
+            assert isinstance(res, type)
+            assert res.sizes["n_face"] == 0
+            assert set(res.dims) == set(obj.dims)
 
 
 @pytest.mark.parametrize("sel", [{"meshLayers": 0, "time": 0}, {"time": 0}, {}])
@@ -256,6 +308,60 @@ def test_empty_subset_lazy_load(gridpath, datasetpath, sel):
     assert res.values.shape == shape
     assert res.load().shape == shape
     assert res.dims == dims
+
+
+_SUBSET_METHOD_KWARGS_EXAMPLES = [
+    ("bounding_box", {"lon_bounds": (-50, 20), "lat_bounds": (-30, 10)}),
+    ("bounding_circle", {"center_coord": (-40, -10), "r": 10}),
+    ("nearest_neighbor", {"center_coord": (-40, -10), "k": 4}),
+    ("constant_latitude", {"lat": -10}),
+    ("constant_longitude", {"lon": -40}),
+    ("latitude_interval", {"lats": (-30, 10)}),
+    ("longitude_interval", {"lons": (-50, 20)}),
+]
+
+
+@pytest.mark.parametrize("method, kwargs", _SUBSET_METHOD_KWARGS_EXAMPLES)
+def test_ds_subset_matches_da(method, kwargs):
+    """ensure UxDataset subset gives same answers as repeatedly calling UxDataArray subset."""
+    # construct example dataset with multiple variables, dims, and a bonus coord.
+    ds0 = ux.tutorial.open_dataset('outCSne30-timeseries')
+    psi = ds0['psi']
+    ds = ux.UxDataset({
+        'psi_t': psi,
+        'psi_0': psi.isel(time=0),
+        'nongrid_var': psi.to_xarray().isel(n_face=0),
+    }, uxgrid=ds0.uxgrid)
+    ds = ds.assign_coords({'bonus_coord': xr.DataArray(['a', 'b'], dims=['bonus_dim'])})
+    # apply method to full dataset, compare to expected UxDataArray results
+    result = getattr(ds.subset, method)(**kwargs)
+    assert result['nongrid_var'].equals(ds['nongrid_var'])
+    assert result['bonus_coord'].equals(ds['bonus_coord'])
+    assert result['psi_t'].equals(getattr(ds['psi_t'].subset, method)(**kwargs))
+    assert result['psi_0'].equals(getattr(ds['psi_0'].subset, method)(**kwargs))
+
+
+@pytest.mark.parametrize("method, kwargs", _SUBSET_METHOD_KWARGS_EXAMPLES)
+def test_ds_subset_non_face_centered(method, kwargs):
+    """ensure subset behaves as expected when data isn't all face-centered."""
+    ds_face = ux.tutorial.open_dataset('quad-hexagon-random-face')
+    ds_node = ux.tutorial.open_dataset('quad-hexagon-random-node')
+    ds_edge = ux.tutorial.open_dataset('quad-hexagon-random-edge')
+    assert ds_face.uxgrid == ds_node.uxgrid == ds_edge.uxgrid
+    grid = ds_face.uxgrid
+    ds_face_node = ux.UxDataset({**ds_face, **ds_node}, uxgrid=grid)
+    ds_face_edge = ux.UxDataset({**ds_face, **ds_edge}, uxgrid=grid)
+    ds_node_edge = ux.UxDataset({**ds_node, **ds_edge}, uxgrid=grid)
+    ds_all = ux.UxDataset({**ds_face, **ds_node, **ds_edge}, uxgrid=grid)
+    # some methods should crash when any non-face-centered data is present.
+    for ds in [ds_node, ds_edge, ds_face_node, ds_face_edge, ds_node_edge, ds_all]:
+        if method in ["constant_latitude", "constant_longitude"]:
+            with pytest.raises(ux.errors.DataCenteringError):
+                result = getattr(ds.subset, method)(**kwargs)
+        else:
+            result = getattr(ds.subset, method)(**kwargs)
+            for var in ds.data_vars:
+                assert result[var].equals(getattr(ds[var].subset, method)(**kwargs))
 
 
 def test_remap_kernel_selection():
@@ -473,7 +579,7 @@ class TestBoundingBoxSubset:
     def test_bounds_are_computed_for_candidates_only(self, gridpath, monkeypatch):
         """The bounds kernel must see only the candidate faces, never the mesh.
 
-        Counts the faces handed to ``_construct_face_bounds_array`` and asserts
+        Counts the faces handed to ``_construct_face_bounds_array_gca`` and asserts
         it equals the number of faces whose every node lies in the box, and
         that ``Grid.bounds`` is never populated along the way.
         """
@@ -495,14 +601,14 @@ class TestBoundingBoxSubset:
         assert 0 < n_candidates < grid.n_face
 
         sizes = []
-        kernel = accessor_module._construct_face_bounds_array
+        kernel = accessor_module._construct_face_bounds_array_gca
 
         def counting_kernel(face_node_connectivity, *args):
             sizes.append(face_node_connectivity.shape[0])
             return kernel(face_node_connectivity, *args)
 
         monkeypatch.setattr(
-            accessor_module, "_construct_face_bounds_array", counting_kernel
+            accessor_module, "_construct_face_bounds_array_gca", counting_kernel
         )
 
         sub = grid.subset.bounding_box(lon_bounds, lat_bounds)
@@ -616,6 +722,20 @@ class TestBoundingBoxSubset:
         assert self.POLE not in self.screened(make(gridpath), [0, 10], [70, 90])
         assert self.POLE not in self.screened(make(gridpath), [170, -170], [70, 90])
         assert self.POLE in self.screened(make(gridpath), [-180, 180], [70, 90])
+
+    def test_pole_vertex_longitude_is_not_screened(self):
+        """A face with a vertex at the pole is kept by a box around its other nodes.
+
+        The pole node is stored with longitude 0, which the face bounds ignore.
+        The node screen must ignore it too, or it would reject the face while
+        the whole-mesh bounds path keeps it.
+        """
+        faces = [[[100, 80], [120, 80], [0, 90]], [[-100, 80], [-80, 80], [0, 90]]]
+        grid = ux.Grid.from_face_vertices(faces, latlon=True)
+        assert grid.node_lon.values[grid.node_lat.values == 90].item() == 0
+        assert list(self.screened(grid, [99, 121], [79, 90])) == [0]
+        assert list(self.screened(grid, [-101, -79], [79, 90])) == [1]
+        np.testing.assert_allclose(grid.face_bounds_lon, [[100, 120], [-100, -80]])
 
     def test_region_outside_a_partial_grid_is_empty(self, gridpath, datasetpath):
         """A box genuinely off the mesh yields no faces and an empty subset.
