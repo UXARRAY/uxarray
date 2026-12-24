@@ -210,3 +210,25 @@ def test_face_area_invalid_order_crashes():
         uxgrid.calculate_total_face_area(quadrature_rule="gaussian", order=12)
     # 12 is valid for triangular but not for gaussian. Just ensuring this doesn't crash:
     uxgrid.compute_face_areas(quadrature_rule="triangular", order=12)
+
+
+@pytest.mark.parametrize("hemisphere", [1.0, -1.0])
+def test_latitude_adjusted_area_independent_of_node_order(hemisphere):
+    """The constant-latitude correction does not depend on the node order.
+
+    Regression test: reversing a lat-lon rectangle changed its corrected area
+    by ~9e-5 while the uncorrected area agreed to 1e-17. With both parallels
+    corrected, the face is exactly the rectangle between them.
+    """
+    from uxarray.grid.area import calculate_face_area
+
+    lat = np.deg2rad(hemisphere * np.array([30.0, 30.0, 40.0, 40.0]))
+    lon = np.deg2rad(np.array([0.0, 10.0, 10.0, 0.0]))
+    xyz = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+    exact = np.deg2rad(10.0) * (np.sin(np.deg2rad(40.0)) - np.sin(np.deg2rad(30.0)))
+
+    for x, y, z in (xyz, xyz[:, ::-1]):
+        area, _ = calculate_face_area(
+            x, y, z, "gaussian", 5, latitude_adjusted_area=True
+        )
+        assert area == pytest.approx(exact, rel=1e-10)
