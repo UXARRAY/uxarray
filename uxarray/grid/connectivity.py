@@ -834,8 +834,8 @@ def _merge_coincident_grid_ds_nodes(
         if name in grid_ds:
             grid_ds = grid_ds.drop_vars(name)
 
-    if "n_edge" in grid_ds.dims:
-        grid_ds = grid_ds.drop_dims("n_edge")
+    if ugrid.EDGE_DIM in grid_ds.dims:
+        grid_ds = grid_ds.drop_dims(ugrid.EDGE_DIM)
 
     if "n_nodes_per_face" in grid_ds:
         grid_ds = grid_ds.drop_vars("n_nodes_per_face")

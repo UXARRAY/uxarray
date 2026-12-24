@@ -195,7 +195,7 @@ def _encode_exodus(ds, outfile=None):
     exo_ds["time_whole"] = xr.DataArray(data=[], dims=["time_step"])
 
     # --- Add num_elem dimension ---
-    exo_ds.attrs["num_elem"] = ds.sizes["n_face"]
+    exo_ds.attrs["num_elem"] = ds.sizes[ugrid.FACE_DIM]
 
     # --- QA Records ---
     ux_exodus_version = "1.0"
@@ -220,7 +220,7 @@ def _encode_exodus(ds, outfile=None):
 
     # --- Element Blocks and Connectivity ---
     # Use .sizes to robustly get the dimension size
-    n_max_nodes_per_face = ds.sizes["n_max_face_nodes"]
+    n_max_nodes_per_face = ds.sizes[ugrid.N_MAX_FACE_NODES_DIM]
     num_el_all_blks = np.zeros(n_max_nodes_per_face, dtype=np.int64)
     conn_nofill = []
 

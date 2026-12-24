@@ -222,7 +222,7 @@ def _read_fesom2_netcdf(in_ds):
         If required files are not found in the provided path. At least "nod2d.out" and "elem2d.out" are required to
         construct a UGRID-compliant grid.
     """
-    source_dims_dict = {"ncells": "n_face"}
+    source_dims_dict = {"ncells": ugrid.FACE_DIM}
     ugrid_ds = xr.Dataset()
 
     node_dim = in_ds["lon"].dims[0]

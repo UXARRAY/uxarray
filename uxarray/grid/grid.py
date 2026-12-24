@@ -2220,8 +2220,6 @@ class Grid:
             Has 'n_face' and 'n_max_face_nodes' dimensions, with same size as in self.
             For faces with fewer than n_max_face_nodes, fill value is np.nan.
         """
-        from uxarray.conventions.ugrid import FACE_DIM, N_MAX_FACE_NODES_DIM
-
         result = _compute_face_node_angles_convex(
             self.node_x.values,
             self.node_y.values,
@@ -2231,7 +2229,7 @@ class Grid:
         )
         result = xr.DataArray(
             data=result,
-            dims=[FACE_DIM, N_MAX_FACE_NODES_DIM],
+            dims=["n_face", "n_max_face_nodes"],
             name="face_node_angles",
             attrs={"description": "Internal angles at each node of each face."},
         )
@@ -2252,7 +2250,6 @@ class Grid:
         face_radii : uxarray.UxDataArray
             The radius of each face in this grid.
         """
-        from uxarray.conventions.ugrid import FACE_DIM
         from uxarray.core.dataarray import UxDataArray
 
         result = _compute_face_radii(
@@ -2266,7 +2263,7 @@ class Grid:
         )
         result = xr.DataArray(
             data=result,
-            dims=[FACE_DIM],
+            dims=["n_face"],
             name="face_radii",
             attrs={
                 "description": "Radius of each face (max distance from face center to any node)."

@@ -211,8 +211,8 @@ def _encode_ugrid(ds):
     # copy so the additions below never leak into the module-level constant
     grid_topology = dict(ugrid.BASE_GRID_TOPOLOGY_ATTRS)
 
-    if "n_edge" in ds.dims:
-        grid_topology["edge_dimension"] = "n_edge"
+    if ugrid.EDGE_DIM in ds.dims:
+        grid_topology["edge_dimension"] = ugrid.EDGE_DIM
 
     if "face_lon" in ds:
         grid_topology["face_coordinates"] = "face_lon face_lat"
