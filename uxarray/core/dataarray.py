@@ -27,7 +27,6 @@ from uxarray.core.utils import (
     _resolve_coordinate_labels_to_indices,
     _validate_indexers,
 )
-from uxarray.core.weighted import _weighted_grid_sum
 from uxarray.core.zonal import (
     _compute_conservative_zonal_mean_bands,
     _compute_non_conservative_zonal_mean,
@@ -50,6 +49,7 @@ from uxarray.io._healpix import get_zoom_from_cells
 from uxarray.plot.accessor import UxDataArrayPlotAccessor
 from uxarray.remap.accessor import RemapAccessor
 from uxarray.subset import DataSubsetAccessor
+from uxarray.utils.computing import _weighted_grid_sum
 from uxarray.utils.coords import (
     _assert_grid_dim_coord_consistent_if_in_both,
     _assign_grid_dim_indexer_coords_if_appropriate,
