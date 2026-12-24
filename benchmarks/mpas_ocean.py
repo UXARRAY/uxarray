@@ -120,6 +120,30 @@ class Integrate(DatasetBenchmark):
     track_nbytes_integrate.unit = "bytes"
 
 
+class WeightedMean(DatasetBenchmark):
+    def setup(self, resolution, *args, **kwargs):
+        super().setup(resolution, *args, **kwargs)
+        base = self.uxds[data_var]
+        # float32 with many time steps, so a product of the data and the
+        # weights, or a float64 upcast of the data, is large next to the result
+        self.stacked = ux.UxDataArray(
+            np.broadcast_to(base.values.astype(np.float32), (200,) + base.shape).copy(),
+            dims=('time',) + base.dims, uxgrid=self.uxds.uxgrid,
+        )
+        # face areas are computed once here rather than in what is measured
+        _ = self.uxds.uxgrid.face_areas
+
+    def time_weighted_mean(self, resolution):
+        self.stacked.weighted_mean()
+
+    def track_peakmem_weighted_mean(self, resolution):
+        """High-water allocation for in-memory input. The input is already
+        held, so this is what the reduction adds on top of it."""
+        return peak_allocated(lambda: self.stacked.weighted_mean())
+
+    track_peakmem_weighted_mean.unit = "bytes"
+
+
 class GradientColdStartRss:
     """Peak memory of a cold start: import uxarray, open a dataset, take a gradient.
 

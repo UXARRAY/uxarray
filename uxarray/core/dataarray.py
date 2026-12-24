@@ -49,6 +49,7 @@ from uxarray.io._healpix import get_zoom_from_cells
 from uxarray.plot.accessor import UxDataArrayPlotAccessor
 from uxarray.remap.accessor import RemapAccessor
 from uxarray.subset import DataSubsetAccessor
+from uxarray.utils.computing import _weighted_grid_sum
 from uxarray.utils.coords import (
     _assert_grid_dim_coord_consistent_if_in_both,
     _assign_grid_dim_indexer_coords_if_appropriate,
@@ -1219,7 +1220,11 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
             weights = xr.DataArray(weights, dims=(aligned._grid_dim,))
 
         total_weight = weights.sum()
-        weighted_mean = (aligned * weights).sum(aligned._grid_dim) / total_weight
+        # (aligned * weights).sum(), without holding the product: NaN products
+        # (a NaN factor, or 0 * inf) drop out of the numerator, while
+        # total_weight leaves out only NaN weights
+        weighted_sum = _weighted_grid_sum(aligned, weights, aligned._grid_dim)
+        weighted_mean = weighted_sum / total_weight
         return type(aligned)(weighted_mean, uxgrid=aligned.uxgrid)
 
     def topological_mean(
