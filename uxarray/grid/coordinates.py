@@ -4,7 +4,7 @@ import numpy as np
 import xarray as xr
 from numba import njit, prange
 
-from uxarray.constants import ERROR_TOLERANCE
+from uxarray.constants import ERROR_TOLERANCE, INT_FILL_VALUE
 from uxarray.conventions import ugrid
 from uxarray.errors import DimensionError
 from uxarray.grid.utils import _small_angle_of_2_vectors
@@ -312,10 +312,15 @@ def _construct_face_centroids(node_x, node_y, node_z, face_nodes, n_nodes_per_fa
 
     for face_idx in prange(face_nodes.shape[0]):
         n_max_nodes = n_nodes_per_face[face_idx]
+        nodes = face_nodes[face_idx, 0:n_max_nodes]
+        if INT_FILL_VALUE in nodes:
+            # not all fill values are at the end, e.g. in MPAS dual grids
+            nodes = face_nodes[face_idx]
+            nodes = nodes[nodes != INT_FILL_VALUE]
         # Compute Cartesian Average
-        x = np.mean(node_x[face_nodes[face_idx, 0:n_max_nodes]])
-        y = np.mean(node_y[face_nodes[face_idx, 0:n_max_nodes]])
-        z = np.mean(node_z[face_nodes[face_idx, 0:n_max_nodes]])
+        x = np.mean(node_x[nodes])
+        y = np.mean(node_y[nodes])
+        z = np.mean(node_z[nodes])
 
         # Normalize coordinates
         x, y, z = _normalize_xyz_scalar(x, y, z)

@@ -1,6 +1,7 @@
 import numpy as np
 import numpy.testing as nt
 import uxarray as ux
+from uxarray.constants import INT_FILL_VALUE
 from uxarray.grid.coordinates import (
     _populate_face_centroids,
     _populate_edge_centroids,
@@ -143,8 +144,9 @@ def test_face_centerpoint():
 
 def test_construct_face_centers_overwrites_all_coordinates():
     """Switching the method must not leave or reuse coordinates of the previous one."""
-    # an obtuse triangle, so the two methods give different centers
-    points = np.array([(0.0, 0.0), (10.0, 0.0), (1.0, 1.0)])
+    # an obtuse triangle, so the two methods give different centers,
+    # with longitudes and latitudes which are not zero
+    points = np.array([(10.0, 10.0), (10.0, 20.0), (9.0, 11.0)])
     uxgrid = ux.open_grid(points, latlon=True)
 
     x, y, z = _normalize_xyz(
@@ -154,7 +156,7 @@ def test_construct_face_centers_overwrites_all_coordinates():
     )
     average = (np.rad2deg(np.arctan2(y, x)), np.rad2deg(np.arcsin(z)))
     # the smallest circle has the longest edge as its diameter
-    welzl = (5.0, 0.0)
+    welzl = (10.0, 15.0)
 
     for method, (lon, lat) in (
         ("cartesian average", average),
@@ -172,3 +174,43 @@ def test_construct_face_centers_overwrites_all_coordinates():
             [np.cos(lon) * np.cos(lat), np.sin(lon) * np.cos(lat), np.sin(lat)],
             atol=1e-12,
         )
+
+def test_construct_face_centers_drops_values_of_the_previous_centers():
+    """Stored values which depend on the face centers must match the new centers
+    after a switch of the method, as on a grid which never had other centers."""
+    faces = [
+        [(10.0, 10.0), (10.0, 20.0), (9.0, 11.0)],
+        [(10.0, 20.0), (10.0, 10.0), (12.0, 22.0)],
+    ]
+    uxgrid = ux.Grid.from_face_vertices(faces, latlon=True)
+
+    for method in ("cartesian average", "welzl", "cartesian average"):
+        uxgrid.construct_face_centers(method=method)
+        new_grid = ux.Grid.from_face_vertices(faces, latlon=True)
+        new_grid.construct_face_centers(method=method)
+
+        nt.assert_allclose(uxgrid.max_face_radius, new_grid.max_face_radius)
+        nt.assert_allclose(uxgrid.edge_face_distances, new_grid.edge_face_distances)
+
+        # every search tree contains the current centers
+        lonlat = np.stack([uxgrid.face_lon, uxgrid.face_lat], axis=1)
+        xyz = np.stack([uxgrid.face_x, uxgrid.face_y, uxgrid.face_z], axis=1)
+        nt.assert_allclose(uxgrid.get_ball_tree().query(lonlat)[0], 0, atol=1e-5)
+        nt.assert_allclose(uxgrid.get_kd_tree().query(xyz)[0], 0, atol=1e-12)
+        nt.assert_array_equal(uxgrid._get_scipy_kd_tree().data, xyz)
+
+def test_construct_face_centers_fill_values_before_nodes(gridpath):
+    """In the dual grid of an MPAS ocean mesh, a face at the coast can have fill
+    values before its nodes. They must not be used as node indices."""
+    uxgrid = ux.open_grid(gridpath("mpas", "QU", "oQU480.231010.nc"), use_dual=True)
+    nodes = uxgrid.face_node_connectivity.values
+    is_node = nodes != INT_FILL_VALUE
+    assert not is_node[:, 0].all()
+
+    uxgrid.construct_face_centers()
+
+    node_xyz = np.stack([uxgrid.node_x, uxgrid.node_y, uxgrid.node_z], axis=1)
+    total = (node_xyz[np.where(is_node, nodes, 0)] * is_node[:, :, None]).sum(axis=1)
+    expected = total / np.linalg.norm(total, axis=1, keepdims=True)
+    actual = np.stack([uxgrid.face_x, uxgrid.face_y, uxgrid.face_z], axis=1)
+    nt.assert_allclose(actual, expected, atol=1e-12)
