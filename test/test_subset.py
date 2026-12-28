@@ -579,7 +579,7 @@ class TestBoundingBoxSubset:
     def test_bounds_are_computed_for_candidates_only(self, gridpath, monkeypatch):
         """The bounds kernel must see only the candidate faces, never the mesh.
 
-        Counts the faces handed to ``_construct_face_bounds_array`` and asserts
+        Counts the faces handed to ``_construct_face_bounds_array_gca`` and asserts
         it equals the number of faces whose every node lies in the box, and
         that ``Grid.bounds`` is never populated along the way.
         """
@@ -601,14 +601,14 @@ class TestBoundingBoxSubset:
         assert 0 < n_candidates < grid.n_face
 
         sizes = []
-        kernel = accessor_module._construct_face_bounds_array
+        kernel = accessor_module._construct_face_bounds_array_gca
 
         def counting_kernel(face_node_connectivity, *args):
             sizes.append(face_node_connectivity.shape[0])
             return kernel(face_node_connectivity, *args)
 
         monkeypatch.setattr(
-            accessor_module, "_construct_face_bounds_array", counting_kernel
+            accessor_module, "_construct_face_bounds_array_gca", counting_kernel
         )
 
         sub = grid.subset.bounding_box(lon_bounds, lat_bounds)
@@ -722,6 +722,20 @@ class TestBoundingBoxSubset:
         assert self.POLE not in self.screened(make(gridpath), [0, 10], [70, 90])
         assert self.POLE not in self.screened(make(gridpath), [170, -170], [70, 90])
         assert self.POLE in self.screened(make(gridpath), [-180, 180], [70, 90])
+
+    def test_pole_vertex_longitude_is_not_screened(self):
+        """A face with a vertex at the pole is kept by a box around its other nodes.
+
+        The pole node is stored with longitude 0, which the face bounds ignore.
+        The node screen must ignore it too, or it would reject the face while
+        the whole-mesh bounds path keeps it.
+        """
+        faces = [[[100, 80], [120, 80], [0, 90]], [[-100, 80], [-80, 80], [0, 90]]]
+        grid = ux.Grid.from_face_vertices(faces, latlon=True)
+        assert grid.node_lon.values[grid.node_lat.values == 90].item() == 0
+        assert list(self.screened(grid, [99, 121], [79, 90])) == [0]
+        assert list(self.screened(grid, [-101, -79], [79, 90])) == [1]
+        np.testing.assert_allclose(grid.face_bounds_lon, [[100, 120], [-100, -80]])
 
     def test_region_outside_a_partial_grid_is_empty(self, gridpath, datasetpath):
         """A box genuinely off the mesh yields no faces and an empty subset.

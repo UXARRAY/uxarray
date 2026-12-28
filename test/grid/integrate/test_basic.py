@@ -213,7 +213,8 @@ def test_integrate_returns_uxdataarray_matching_numpy(gridpath, shape_dims):
 )
 def test_integrate_dask_reproduces_numpy_whole_face_dim(gridpath, shape_dims):
     # 'n_face' in a single chunk: xr.dot performs one reduction per block, in the
-    # same order as the numpy path's einsum, so agreement must be exact.
+    # same order as the numpy path's einsum, so agreement must be exact
+    # whenever xarray falls back to plain einsum.
     shape, dims = shape_dims
     uxda = _random_uxda(gridpath, shape, dims)
 
@@ -221,7 +222,10 @@ def test_integrate_dask_reproduces_numpy_whole_face_dim(gridpath, shape_dims):
 
     for chunks in ({"n_face": -1}, {"a": 2, "n_face": -1}):
         chunks = {d: s for d, s in chunks.items() if d in dims}
-        dask_integral = uxda.chunk(chunks).integrate()
+        with xr.set_options(use_opt_einsum=False):
+            # use_opt_einsum=False ensures fallback to plain einsum,
+            # to avoid test results depending on whether opt_einsum is importable at runtime.
+            dask_integral = uxda.chunk(chunks).integrate()
 
         assert isinstance(dask_integral.data, da.Array)
         assert numpy_integral.dims == dask_integral.dims

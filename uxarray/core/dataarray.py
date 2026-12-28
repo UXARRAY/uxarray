@@ -657,7 +657,7 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
     def _binary_op(self, other, f, reflexive=False, **kw_super):
         """returns f(self, other) (or f(other, self), if `reflexive`) for f a binary operation,
         such as adding or multiplying. Like super()._binary_op, except that
-        if `other` is an xarray.Dataset, convert the result to a UxDataset.
+        if `other` is an xarray.Dataset, convert to UxDataset.
 
         (UxDataArray needs to handle this to ensure UxDataArray + xr.Dataset --> UxDataset,
         rather than returning xr.Dataset.)
@@ -671,9 +671,9 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
         ):
             from uxarray.core.dataset import UxDataset
 
-            result = other._binary_op(self, f, reflexive=not reflexive, **kw_super)
-            # e.g. self - other --> result = other.__rsub__(self).
-            result = UxDataset(result, uxgrid=self.uxgrid)
+            uxds = UxDataset(other, uxgrid=self.uxgrid)
+            result = uxds._binary_op(self, f, reflexive=not reflexive, **kw_super)
+            # e.g. self - xrds --> result = UxDataset(xrds).__rsub__(self).
         else:
             result = super()._binary_op(other, f, reflexive=reflexive, **kw_super)
         return result
