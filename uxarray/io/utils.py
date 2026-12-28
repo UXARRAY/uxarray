@@ -52,7 +52,10 @@ def _is_mpas(dataset: xr.Dataset) -> bool:
 
 def _is_esmf(dataset: xr.Dataset) -> bool:
     """Check whether a dataset looks like an ESMF mesh."""
-    return "maxNodePElement" in dataset.dims and "elementConn" in dataset
+    # elementConn may also be 1D, sized by connectionCount instead
+    return "elementConn" in dataset and (
+        "maxNodePElement" in dataset.dims or "connectionCount" in dataset.dims
+    )
 
 
 def _is_geos_cs(dataset: xr.Dataset) -> bool:

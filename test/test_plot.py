@@ -4,11 +4,17 @@ import holoviews as hv
 import pytest
 import numpy as np
 import shapely
+import warnings
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import pyproj
+import pyproj.exceptions
 import cartopy.crs as ccrs
+
+from uxarray.grid.geometry import _central_longitude_of
+
 
 def test_topology(gridpath):
     """Tests execution on Grid elements."""
@@ -342,8 +348,6 @@ def test_central_longitude_of_handles_cartopy_026_platecarree():
     call that defaulted to PlateCarree. Stub the params rather than branching on
     the installed cartopy, so both layouts stay covered on either version.
     """
-    from uxarray.grid.geometry import _central_longitude_of
-
     class _FakeProjection:
         def __init__(self, params):
             self.proj4_params = params
@@ -356,8 +360,116 @@ def test_central_longitude_of_handles_cartopy_026_platecarree():
     assert _central_longitude_of(_FakeProjection({"proj": "eqc", "lon_0": 0.0})) == 0.0
     assert _central_longitude_of(_FakeProjection({"proj": "robin", "lon_0": 45})) == 45.0
 
-    # neither key: fall back rather than raise
-    assert _central_longitude_of(_FakeProjection({"proj": "weird"})) == 0.0
+    # lon_0 is measured from a numeric prime meridian
+    params = {"proj": "robin", "lon_0": 45, "pm": 10}
+    assert _central_longitude_of(_FakeProjection(params)) == 55.0
+
+    # neither key: fall back to 0.0 rather than raise, but warn about it
+    with pytest.warns(UserWarning, match="Could not determine the central longitude"):
+        assert _central_longitude_of(_FakeProjection({"proj": "weird"})) == 0.0
+
+
+def test_central_longitude_of_utm_and_europp():
+    """UTM-based projections only carry a zone; use its central meridian."""
+    assert _central_longitude_of(ccrs.UTM(zone=1)) == -177.0
+    assert _central_longitude_of(ccrs.UTM(zone=33, southern_hemisphere=True)) == 15.0
+    # EuroPP is UTM zone 32
+    assert _central_longitude_of(ccrs.EuroPP()) == 9.0
+
+
+def test_central_longitude_of_matches_cartopy_projections():
+    """Every projection that accepts ``central_longitude`` reports it back,
+    without falling back to the 0.0 default."""
+    checked = 0
+    for name in dir(ccrs):
+        cls = getattr(ccrs, name)
+        if (
+            name.startswith("_")
+            or not isinstance(cls, type)
+            or not issubclass(cls, ccrs.Projection)
+            or cls is ccrs.Projection
+        ):
+            continue
+        try:
+            proj = cls(central_longitude=30)
+        except Exception:
+            continue
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            assert _central_longitude_of(proj) == 30, name
+        checked += 1
+    # Guard against the loop silently skipping everything (e.g. if cartopy's
+    # constructors changed). More than 25 projections accept ``central_longitude``
+    # in the cartopy versions tested, so a lower count means the loop is broken.
+    assert checked >= 25
+
+
+def test_central_longitude_of_projections_without_central_longitude():
+    """Projections that do not accept ``central_longitude`` (skipped by the
+    test above) either report a known value or warn and fall back to 0.0."""
+    # Central meridian is recorded as ``lon_0`` or derived from the UTM zone
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        assert _central_longitude_of(ccrs.OSGB()) == -2.0
+        assert _central_longitude_of(ccrs.OSNI()) == -8.0
+        assert _central_longitude_of(ccrs.RotatedPole(30, 40)) == 210.0
+        assert _central_longitude_of(ccrs.UTM(zone=10)) == -123.0
+        # ``lon_0=0`` measured from the Paris meridian
+        assert _central_longitude_of(ccrs.LambertZoneII()) == pytest.approx(2.33722917)
+
+    # No central longitude recorded at all: warn and assume 0.0
+    no_cl_projs = []
+    try:
+        spilhaus = ccrs.Spilhaus()
+    except pyproj.exceptions.CRSError:
+        # Spilhaus was introduced in PROJ 9.6.0, so it doesn't exist for older pyproj.
+        # If can't create spilhaus in this environment, there's no need to test against it.
+        pass
+    else:
+        no_cl_projs.append(spilhaus)
+    for proj in no_cl_projs:
+        with pytest.warns(UserWarning, match="Could not determine the central longitude"):
+            assert _central_longitude_of(proj) == 0.0
+
+
+def test_central_longitude_of_pyproj_built_projections():
+    """Projections built from an EPSG code or a pyproj CRS have empty
+    ``proj4_params``; the central longitude is read through pyproj instead."""
+    robin = ccrs.Projection(pyproj.CRS("+proj=robin +lon_0=150"))
+    omerc = ccrs.Projection(
+        pyproj.CRS("+proj=omerc +lat_0=4 +lonc=102.25 +alpha=323 +datum=WGS84")
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        assert _central_longitude_of(ccrs.epsg(32633)) == 15.0
+        assert _central_longitude_of(robin) == 150.0
+        assert _central_longitude_of(omerc) == 102.25
+
+
+def test_central_longitude_of_non_greenwich_prime_meridian():
+    """PROJ measures ``lon_0`` from ``pm``, and pyproj's ``to_dict()`` fills in
+    ``lon_0=0``, so the prime meridian has to be added back."""
+    robin = ccrs.Projection(pyproj.CRS("+proj=robin +pm=10"))
+    paris = ccrs.Projection(pyproj.CRS("+proj=longlat +pm=paris"))
+    utm = ccrs.Projection(pyproj.CRS("+proj=utm +zone=33 +pm=lisbon"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        assert _central_longitude_of(robin) == 10.0
+        # Named meridians are resolved by pyproj; Paris is defined in grads
+        assert _central_longitude_of(paris) == pytest.approx(2.33722917)
+        assert _central_longitude_of(utm) == pytest.approx(15.0 - 9.131906111)
+
+
+def test_central_longitude_of_named_prime_meridian():
+    """A named ``pm`` (e.g. ``paris``) on a projection that pyproj cannot
+    resolve it for cannot be read as a longitude, so the lookup warns and falls
+    back to 0.0."""
+    class _FakeProjection:
+        def __init__(self):
+            self.proj4_params = {"proj": "latlong", "pm": "paris"}
+
+    with pytest.warns(UserWarning, match="Could not determine the central longitude"):
+        assert _central_longitude_of(_FakeProjection()) == 0.0
 
 
 def test_plot_topology_with_explicit_projection(gridpath):

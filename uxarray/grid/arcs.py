@@ -5,7 +5,7 @@ from numba import njit
 
 from uxarray.constants import MACHINE_EPSILON
 from uxarray.grid.utils import _angle_of_2_vectors
-from uxarray.utils.computing import _cdp8, accucross
+from uxarray.utils.computing import _accucross3, _normal_dot
 from uxarray.utils.numba_math import (
     _numba_add3,
     _numba_cross3,
@@ -13,6 +13,7 @@ from uxarray.utils.numba_math import (
     _numba_mul3_scalar,
     _numba_norm3,
     _numba_sub3,
+    _numba_upcast3_float64,
 )
 
 # Magnitude below which orient3d_on_sphere classifies a result as zero. For
@@ -58,6 +59,11 @@ def point_within_gca(pt_xyz, gca_a_xyz, gca_b_xyz):
     - It assumes the input represents the smaller arc of the Great Circle.
     - The `_angle_of_2_vectors` function is used for calculations.
     """
+    # upcast to float64 to ensure high-precision math.
+    pt_xyz = _numba_upcast3_float64(pt_xyz)
+    gca_a_xyz = _numba_upcast3_float64(gca_a_xyz)
+    gca_b_xyz = _numba_upcast3_float64(gca_b_xyz)
+
     # 1. Check if the input GCA spans exactly 180 degrees
     angle_ab = _angle_of_2_vectors(gca_a_xyz, gca_b_xyz)
     if np.isclose(angle_ab, np.pi, rtol=0.0, atol=MACHINE_EPSILON):
@@ -201,9 +207,9 @@ def extreme_gca_latitude(gca_cart, gca_lonlat, extreme_type):
         raise ValueError("Invalid extreme_type. Expected 'max' or 'min'.")
         # (numba complains about f-strings, so don't put `extreme_type` value in message.)
 
-    # Extract the two points
-    n1 = gca_cart[0]
-    n2 = gca_cart[1]
+    # Extract the two points; upcast to float64 to ensure high-precision math.
+    n1 = _numba_upcast3_float64(gca_cart[0])
+    n2 = _numba_upcast3_float64(gca_cart[1])
 
     # Compute dot product
     dot_n1_n2 = _numba_dot3(n1, n2)
@@ -347,44 +353,6 @@ def compute_arc_length(pt_a, pt_b):
     return rho * abs(delta_theta)
 
 
-@njit(cache=True, inline="always")
-def _normal_dot_value(nx_hi, ny_hi, nz_hi, nx_lo, ny_lo, nz_lo, q0, q1, q2):
-    """Compensated dot of an already-computed ``(hi, lo)`` normal with ``q``.
-
-    This is the second half of :func:`_orient3d_on_sphere_value`, split out
-    so that callers holding a normal that is invariant across many queries (e.g.
-    the ray plane ``q x R`` in the spherical point-in-polygon kernel, which is
-    the same for every edge of a face) can compute the cross product once and
-    reuse it, paying only this dot per query.
-
-    Keeps the normal's ``hi``/``lo`` parts separate through the dot product
-    (via ``_cdp8``, treating this as a 6-term compensated sum with two
-    zero-padded terms) instead of collapsing each component to a single float
-    first -- ``fl(nx_hi + nx_lo)`` typically just rounds back to ``nx_hi``,
-    discarding the compensated cross product's extra precision before it is
-    used.
-    """
-    s, lo = _cdp8(
-        q0,
-        q0,
-        q1,
-        q1,
-        q2,
-        q2,
-        0.0,
-        0.0,
-        nx_hi,
-        nx_lo,
-        ny_hi,
-        ny_lo,
-        nz_hi,
-        nz_lo,
-        0.0,
-        0.0,
-    )
-    return s + lo
-
-
 @njit(cache=True)
 def _orient3d_on_sphere_value(a, b, q):
     """Accurate value of the orient3d-on-sphere predicate: ``(a x b) . q``.
@@ -395,10 +363,8 @@ def _orient3d_on_sphere_value(a, b, q):
     left of the directed arc a->b, negative when right, near zero when q is on
     the great circle through a and b.
     """
-    nx_hi, ny_hi, nz_hi, nx_lo, ny_lo, nz_lo = accucross(
-        a[0], a[1], a[2], b[0], b[1], b[2]
-    )
-    return _normal_dot_value(nx_hi, ny_hi, nz_hi, nx_lo, ny_lo, nz_lo, q[0], q[1], q[2])
+    n, nl = _accucross3(a, b)
+    return _normal_dot(n, nl, q)
 
 
 @njit(cache=True)

@@ -1,3 +1,4 @@
+import functools
 from collections.abc import Sequence
 from typing import Any
 
@@ -9,7 +10,7 @@ from numba import njit
 from uxarray.constants import INT_DTYPE, INT_FILL_VALUE
 from uxarray.conventions import ugrid
 from uxarray.errors import DimensionError, GridInvalidError
-from uxarray.grid.connectivity import _replace_fill_values
+from uxarray.grid.connectivity import _collapse_repeated_face_corners
 
 
 def _values_in_degrees(data_array):
@@ -378,9 +379,24 @@ def _to_ugrid(in_ds, out_ds):
 
         # Decoded missing corners are padding, not nodes of the face ring.
         valid_corners = np.isfinite(corner_lon_raw) & np.isfinite(corner_lat_raw)
-        unq_inv = np.where(valid_corners, unq_inv, -1)
+        # Mark them with INT_FILL_VALUE directly: the collapse below skips fill
+        # slots, and a -1 would survive it as a valid (wrapping) node index.
+        unq_inv = np.where(valid_corners, unq_inv, INT_FILL_VALUE)
         # Reshape face nodes array into original shape for use in 'face_node_connectivity'
         unq_inv = np.reshape(unq_inv, (len(in_ds.grid_size), len(in_ds.grid_corners)))
+
+        # SCRIP has no fill value for corners, so a short face repeats one of
+        # them. Collapse those repeats back to fill to recover the real face
+        # sizes. A nonconsecutive repeat (a bowtie) is in the file, not made by
+        # this reader, so it is kept as written rather than raised.
+        collapse = functools.partial(
+            _collapse_repeated_face_corners, raise_on_nonconsecutive=False
+        )
+        if isinstance(unq_inv, dask_array.Array):
+            # Rows are independent, but each must sit whole inside one block.
+            unq_inv = unq_inv.rechunk({1: -1}).map_blocks(collapse, dtype=INT_DTYPE)
+        else:
+            unq_inv = collapse(unq_inv)
 
         # Create node_lon & node_lat
         out_ds[ugrid.NODE_COORDINATES[0]] = xr.DataArray(
@@ -405,17 +421,10 @@ def _to_ugrid(in_ds, out_ds):
             attrs=ugrid.FACE_LAT_ATTRS,
         )
 
-        # standardize fill values and data type face nodes
-        face_nodes = _replace_fill_values(
-            xr.DataArray(data=unq_inv),
-            original_fill=-1,
-            new_fill=INT_FILL_VALUE,
-            new_dtype=INT_DTYPE,
-        )
-
-        # set the face nodes data compiled in "connect" section
+        # The collapse above already returns INT_DTYPE padded with INT_FILL_VALUE
+        # (from the NaN mask and the repeats); SCRIP has no fill value of its own.
         out_ds["face_node_connectivity"] = xr.DataArray(
-            data=face_nodes.data,
+            data=unq_inv,
             dims=ugrid.FACE_NODE_CONNECTIVITY_DIMS,
             attrs=ugrid.FACE_NODE_CONNECTIVITY_ATTRS,
         )
@@ -503,30 +512,27 @@ def _encode_scrip(face_node_connectivity, node_lon, node_lat, face_areas):
     n_face = face_node_connectivity.shape[0]
     n_max_nodes = face_node_connectivity.shape[1]
 
-    # --- Core logic enhanced with Implementation 2's robust method ---
-    # Flatten the connectivity array to easily work with all node indices
-    f_nodes_flat = face_node_connectivity.values.astype(int).ravel()
+    conn = face_node_connectivity.values.astype(INT_DTYPE)
+    is_corner = conn != INT_FILL_VALUE
 
-    # Create a mask to identify valid nodes vs. fill values
-    valid_nodes_mask = f_nodes_flat != INT_FILL_VALUE
+    # Move each face's corners to the front of its row, keeping their order,
+    # so fill anywhere in the row (even first, as in [FILL, 0, 1, 2]) ends up
+    # as trailing padding.
+    conn = np.take_along_axis(
+        conn, np.argsort(~is_corner, axis=1, kind="stable"), axis=1
+    )
+    n_corners = is_corner.sum(axis=1)
 
-    # Create arrays to hold final lat/lon data, filled with NaN
-    lat_nodes_flat = np.full(f_nodes_flat.shape, np.nan, dtype=np.float64)
-    lon_nodes_flat = np.full(f_nodes_flat.shape, np.nan, dtype=np.float64)
+    # SCRIP has no fill value for corners. A face with fewer than grid_corners
+    # vertices is written as a degenerate polygon that repeats its last
+    # corner. Writing NaN into the padded slots instead makes the reader dedupe
+    # them into a phantom NaN node, which both inflates n_node and poisons the
+    # node coordinates for every downstream geometry calculation.
+    last_corner = np.minimum(np.arange(n_max_nodes), n_corners[:, None] - 1)
+    padded_conn = np.take_along_axis(conn, last_corner, axis=1)
 
-    # Get the flattened indices of the valid nodes (where the mask is True)
-    valid_indices = np.where(valid_nodes_mask)[0]
-    # Get the actual node indices from the connectivity array for those valid positions
-    valid_node_ids = f_nodes_flat[valid_indices]
-
-    # Use the valid indices to populate the coordinate arrays correctly
-    lon_nodes_flat[valid_indices] = node_lon.values[valid_node_ids]
-    lat_nodes_flat[valid_indices] = node_lat.values[valid_node_ids]
-
-    # Reshape the 1D arrays back to 2D
-    reshp_lat = lat_nodes_flat.reshape((n_face, n_max_nodes))
-    reshp_lon = lon_nodes_flat.reshape((n_face, n_max_nodes))
-    # --- End of enhanced logic ---
+    reshp_lon = node_lon.values[padded_conn]
+    reshp_lat = node_lat.values[padded_conn]
 
     # Add data to new scrip output file
     ds["grid_corner_lat"] = xr.DataArray(
@@ -578,23 +584,41 @@ def grid_center_lat_lon(ds):
     center_lon : array-like
         The calculated center longitudes of the grid box based on the corner
         points. Preserves chunking when inputs are backed by Dask arrays.
+
+    Notes
+    -----
+    A corner equal to the one before it (the last corner counting as the one
+    before the first) is not a vertex and is left out: SCRIP pads a face with
+    fewer than ``grid_corners`` vertices by repeating a corner, and counting
+    the repeats would pull the center toward them. NaN corners are skipped.
     """
 
     # Calculate and create grid center lat/lon
     scrip_corner_lon = ds["grid_corner_lon"]
     scrip_corner_lat = ds["grid_corner_lat"]
+    corner_dim = scrip_corner_lat.dims[1]
+
+    is_vertex = (scrip_corner_lon != scrip_corner_lon.roll({corner_dim: 1})) | (
+        scrip_corner_lat != scrip_corner_lat.roll({corner_dim: 1})
+    )
+    # A face whose corners are all one point is centered on that point
+    is_first = xr.DataArray(
+        np.arange(scrip_corner_lat.sizes[corner_dim]) == 0, dims=corner_dim
+    )
+    is_vertex = is_vertex | (is_first & ~is_vertex.any(corner_dim))
 
     # convert to radians
     rad_corner_lon = np.deg2rad(scrip_corner_lon)
     rad_corner_lat = np.deg2rad(scrip_corner_lat)
 
-    # get nodes per face
-    nodes_per_face = rad_corner_lat.shape[1]
+    # Geographic center of each cell. Only the direction of (x, y, z) matters,
+    # so sums serve as well as means.
+    def _sum_over_vertices(values):
+        return values.where(is_vertex, 0).sum(corner_dim)
 
-    # geographic center of each cell
-    x = np.sum(np.cos(rad_corner_lat) * np.cos(rad_corner_lon), axis=1) / nodes_per_face
-    y = np.sum(np.cos(rad_corner_lat) * np.sin(rad_corner_lon), axis=1) / nodes_per_face
-    z = np.sum(np.sin(rad_corner_lat), axis=1) / nodes_per_face
+    x = _sum_over_vertices(np.cos(rad_corner_lat) * np.cos(rad_corner_lon))
+    y = _sum_over_vertices(np.cos(rad_corner_lat) * np.sin(rad_corner_lon))
+    z = _sum_over_vertices(np.sin(rad_corner_lat))
 
     center_lon = np.rad2deg(np.arctan2(y, x))
     center_lat = np.rad2deg(np.arctan2(z, np.sqrt(x**2 + y**2)))

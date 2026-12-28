@@ -71,12 +71,13 @@ class TestInheritedMethods:
         assert 't_renamed' in out and 't' not in out
 
     def test_to_array(self, ds):
-        arr = ds.to_array()
-        assert isinstance(arr, ux.UxDataArray)
-        assert hasattr(arr, 'uxgrid') and arr.uxgrid is ds.uxgrid
-        # variables dimension should include our three variables
-        for v in ['fc', 'nc', 't']:
-            assert v in arr['variable'].values
+        """tests to_dataarray and its deprecated alias, to_array"""
+        for arr in [ds.to_array(), ds.to_dataarray()]:
+            assert isinstance(arr, ux.UxDataArray)
+            assert hasattr(arr, 'uxgrid') and arr.uxgrid is ds.uxgrid
+            # variables dimension should include our three variables
+            for v in ['fc', 'nc', 't']:
+                assert v in arr['variable'].values
 
     def test_arithmetic_operations(self, ds):
         da = ds['fc'] + 1
