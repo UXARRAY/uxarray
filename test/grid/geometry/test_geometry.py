@@ -58,6 +58,35 @@ def test_pole_point_inside_polygon_from_vertice_north():
     assert not result, "South pole should not be inside the polygon"
 
 
+@pytest.mark.parametrize(
+    "face, north, south",
+    [
+        # an edge almost along lon=0, with its nodes on either side of it (issue #1963)
+        ([[1e-8, 50], [-1e-8, 40], [5, 45]], False, False),
+        # an edge along lon=0
+        ([[0, 50], [0, 40], [5, 45]], False, False),
+        # one node on lon=0, seen from the side
+        ([[0, 50], [5, 40], [5, 60]], False, False),
+        # around the pole, with a node on lon=0
+        ([[0, 80], [90, 80], [180, 80], [270, 80]], True, False),
+        ([[0, -80], [90, -80], [180, -80], [270, -80]], False, True),
+        # around one pole and across the equator
+        ([[45, 30], [165, 30], [285, -1]], True, False),
+        ([[45, -30], [165, -30], [285, 1]], False, True),
+        # the pole is a node, or lies on an edge
+        ([[0, 90], [10, 80], [40, 80]], True, False),
+        ([[0, 80], [180, 80], [90, 70]], True, False),
+    ],
+)
+def test_pole_point_inside_polygon_near_lon_zero(face, north, south):
+    lon, lat = np.deg2rad(np.array(face, dtype=float)).T
+    xyz = np.stack(_lonlat_rad_to_xyz(lon, lat), axis=1)
+    face_edges = np.stack([xyz, np.roll(xyz, -1, axis=0)], axis=1)
+
+    assert _pole_point_inside_polygon_cartesian('North', face_edges) == north
+    assert _pole_point_inside_polygon_cartesian('South', face_edges) == south
+
+
 def test_pole_point_inside_polygon_cartesian_ignores_fill_padding():
     """Regression test for issue with the helper function _pole_point_inside_polygon_cartesian,
     discovered during PR #1929
