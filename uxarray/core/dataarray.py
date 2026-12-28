@@ -48,7 +48,7 @@ from uxarray.grid.validation import _check_duplicate_nodes_indices
 from uxarray.io._healpix import get_zoom_from_cells
 from uxarray.plot.accessor import UxDataArrayPlotAccessor
 from uxarray.remap.accessor import RemapAccessor
-from uxarray.subset import DataArraySubsetAccessor
+from uxarray.subset import DataSubsetAccessor
 from uxarray.utils.coords import (
     _assert_grid_dim_coord_consistent_if_in_both,
     _assign_grid_dim_indexer_coords_if_appropriate,
@@ -126,7 +126,7 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
     # declare various accessors
     plot = UncachedAccessor(UxDataArrayPlotAccessor)
-    subset = UncachedAccessor(DataArraySubsetAccessor)
+    subset = UncachedAccessor(DataSubsetAccessor)
     remap = UncachedAccessor(RemapAccessor)
     cross_section = UncachedAccessor(UxDataArrayCrossSectionAccessor)
 
@@ -657,7 +657,7 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
     def _binary_op(self, other, f, reflexive=False, **kw_super):
         """returns f(self, other) (or f(other, self), if `reflexive`) for f a binary operation,
         such as adding or multiplying. Like super()._binary_op, except that
-        if `other` is an xarray.Dataset, convert the result to a UxDataset.
+        if `other` is an xarray.Dataset, convert to UxDataset.
 
         (UxDataArray needs to handle this to ensure UxDataArray + xr.Dataset --> UxDataset,
         rather than returning xr.Dataset.)
@@ -671,9 +671,9 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
         ):
             from uxarray.core.dataset import UxDataset
 
-            result = other._binary_op(self, f, reflexive=not reflexive, **kw_super)
-            # e.g. self - other --> result = other.__rsub__(self).
-            result = UxDataset(result, uxgrid=self.uxgrid)
+            uxds = UxDataset(other, uxgrid=self.uxgrid)
+            result = uxds._binary_op(self, f, reflexive=not reflexive, **kw_super)
+            # e.g. self - xrds --> result = UxDataset(xrds).__rsub__(self).
         else:
             result = super()._binary_op(other, f, reflexive=reflexive, **kw_super)
         return result
