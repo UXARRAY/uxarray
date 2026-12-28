@@ -405,6 +405,9 @@ class Grid:
             Path to grid file
         backend : str, default='geopandas'
             Backend to use to read the file, xarray or geopandas.
+        **kwargs
+            In geopandas backend, additional keyword arguments are silently discarded;
+            in xarray backend, they are passed to ``xarray.open_dataset``.
 
         Examples
         --------
@@ -446,9 +449,10 @@ class Grid:
 
         # determine grid/mesh specification
         if backend == "geopandas":
-            if str(filename).endswith(".shp"):
+            ext = os.path.splitext(filename)[1].lower()
+            if ext == ".shp":
                 source_grid_spec = "Shapefile"
-            elif str(filename).endswith(".geojson"):
+            elif ext == ".geojson":
                 source_grid_spec = "GeoJSON"
             else:
                 source_grid_spec = "OtherGeoFormat"
@@ -466,6 +470,10 @@ class Grid:
             )
 
         return cls(grid_ds, source_grid_spec, source_dims_dict)
+
+    _GEOPANDAS_FILE_EXTENSIONS = frozenset({".shp", ".geojson"})
+    # Known geopandas file extensions, used by open_grid() to decide
+    # when to dispatch to Grid.from_file(..., backend='geopandas').
 
     @classmethod
     def from_points(
@@ -756,22 +764,31 @@ class Grid:
             )
 
     def construct_face_centers(self, method="cartesian average"):
-        """Constructs face centers, this method provides users direct control
-        of the method for constructing the face centers, the default method is
-        "cartesian average", but a more accurate method is "welzl" that is
-        based on the recursive Welzl algorithm. It must be noted that this
-        method can override the parsed/recompute the original parsed face
-        centers.
+        """Constructs face center arrays, saving results directly to the grid.
+
+        This method writes face_lon, face_lat, face_x, face_y, and face_z
+        directly to this grid object, overwriting existing values if present.
+
+        It is usually only necessary if using a non-default method like "welzl";
+        any missing arrays are otherwise automatically constructed
+        upon first access, using the default method ("cartesian average").
+
+        .. warning::
+            Known issues: (1) "welzl" method currently gives the wrong face_x/y/z
+            (but lon and lat are correct), and (2) if face_x/y/z exist,
+            the default ("cartesian average") method reuses them instead of recomputing,
+            and infers face_lon/lat from the re-used values.
+            See: https://github.com/UXARRAY/uxarray/issues/1954.
 
         Parameters
         ----------
         method : str, default="cartesian average"
-            Supported methods are "cartesian average" and "welzl"
+            Method to use for constructing the face centers. Options are:
 
-        Returns
-        -------
-        None
-            This method constructs the face_lon and face_lat attributes for the grid object.
+            - "cartesian average" (default): average Cartesian coordinates of the face's nodes,
+              projecting the result back onto the unit sphere.
+            - "welzl": center of the smallest circle containing all of the face's nodes,
+              via Welzl's algorithm for more accurate face centers.
 
         Examples
         --------
@@ -2154,20 +2171,21 @@ class Grid:
         ----------
         method: str, defaults to "equiangle"
             The method to use for computing skewness. Options are:
-            - "equiangle": computes the equiangular skewness of each face:
-                equiangle_skewness = max((Amax - Areg) / (pi - Areg), (Areg - Amin) / Areg)
-                where Amin, Amax = min, max of the angles at the nodes of the face,
-                and Areg = internal angle at all nodes for a regular polygon with
-                the same number of sides and covering the same area as this face.
-            - (other options not yet implemented)
+
+            - ``"equiangle"``: the equiangular skewness of each face,
+              ``max((Amax - Areg) / (pi - Areg), (Areg - Amin) / Areg)``,
+              where ``Amin`` and ``Amax`` are the smallest and largest angles at the
+              face's nodes, and ``Areg`` is the angle at every node of a regular polygon
+              with the same number of sides and the same area as this face.
+            - Other methods are not implemented yet.
         as_uxarray: bool, defaults to False
-            Whether to return a uxarray.DataArray (if True) or an xarray.DataArray (if False).
-            If True, equivalent to uxarray.DataArray(self.compute_skewness(..., as_uxarray=False), uxgrid=self).
+            Whether to return a ``UxDataArray`` (if True) or an ``xarray.DataArray`` (if False).
+            If True, equivalent to ``UxDataArray(self.compute_skewness(..., as_uxarray=False), uxgrid=self)``.
 
         Returns
         -------
-        skewness : xr.DataArray or uxarray.UxDataArray (if as_uxarray=True)
-            The skewness of each face in the grid.
+        skewness : xr.DataArray or UxDataArray
+            The skewness of each face in the grid (a ``UxDataArray`` if ``as_uxarray=True``).
             Has 'n_face' dimension, with same size as in self.
         """
         if method == "equiangle":
@@ -3128,7 +3146,8 @@ class Grid:
         points : array_like, shape (N, 2) or (2,) or shape (N, 3) or (3,)
             Query point(s) to locate on the grid.
             - If last dimension is 2, interpreted as (longitude, latitude) in **degrees**.
-            - If last dimension is 3, interpreted as Cartesian coordinates on the unit sphere: (x, y, z).
+            - If last dimension is 3, interpreted as Cartesian coordinates (x, y, z). They need not lie on the
+              unit sphere: any finite, nonzero vector is accepted and this method normalizes it internally.
             You may pass a single point (shape `(2,)` or `(3,)`) or multiple points (shape `(N, 2)` or `(N, 3)`).
         return_counts : bool, default=True
             - If True, returns a tuple `(face_indices, counts)`.

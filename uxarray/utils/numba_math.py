@@ -77,6 +77,12 @@ def _numba_sqrt3(u):
     return np.sqrt(u[0]), np.sqrt(u[1]), np.sqrt(u[2])
 
 
+@njit(cache=True)
+def _numba_abs3(u):
+    """component-wise absolute value of 3-vector; returns (abs(u[0]), abs(u[1]), abs(u[2]))"""
+    return abs(u[0]), abs(u[1]), abs(u[2])
+
+
 # ------- vector arithmetic ------- #
 
 
@@ -157,3 +163,11 @@ def _numba_allclose3(u, v, rtol=1e-05, atol=1e-08):
         * int(np.isclose(u[1], v[1], rtol=rtol, atol=atol))
         * int(np.isclose(u[2], v[2], rtol=rtol, atol=atol))
     )
+
+
+@njit(cache=True)
+def _numba_upcast3_float64(u):
+    """component-wise upcast of a 3-vector to float64;
+    returns (np.float64(u[0]), np.float64(u[1]), np.float64(u[2]))
+    """
+    return np.float64(u[0]), np.float64(u[1]), np.float64(u[2])
