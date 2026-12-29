@@ -10,6 +10,7 @@ from numba import njit
 from uxarray.constants import INT_DTYPE, INT_FILL_VALUE
 from uxarray.conventions import ugrid
 from uxarray.errors import DimensionError, GridInvalidError
+from uxarray.grid.area import _parse_unit_sphere_face_areas
 from uxarray.grid.connectivity import _collapse_repeated_face_corners
 
 
@@ -431,6 +432,11 @@ def _to_ugrid(in_ds, out_ds):
 
     else:
         raise NotImplementedError("Structured scrip files are not yet supported")
+
+    if "grid_area" in in_ds:
+        face_areas = _parse_unit_sphere_face_areas(in_ds["grid_area"])
+        if face_areas is not None:
+            out_ds["face_areas"] = face_areas
 
     # populate source dims
     source_dims_dict[in_ds["grid_center_lon"].dims[0]] = "n_face"

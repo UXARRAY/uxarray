@@ -1,6 +1,7 @@
 import warnings
 
 import numpy as np
+import xarray as xr
 from numba import njit, prange
 
 from uxarray.constants import ERROR_TOLERANCE
@@ -10,6 +11,37 @@ from uxarray.utils.numba_math import (
     _numba_mul3_scalar,
 )
 from uxarray.utils.parallel import parallel_njit
+
+_UNIT_SPHERE_AREA_UNITS = {
+    "radians^2",
+    "radian^2",
+    "rad^2",
+    "radians2",
+    "square radians",
+    "steradian",
+    "steradians",
+    "sr",
+}
+
+
+def _parse_unit_sphere_face_areas(source_area):
+    """Return a file's face areas as a ``face_areas`` DataArray, or ``None``.
+
+    Only areas declared in square radians (i.e. on the unit sphere) are used.
+    Missing or other units, and placeholder values (non-finite or non-positive),
+    are ignored so the areas are computed from the geometry instead.
+    """
+    from uxarray.conventions.descriptors import FACE_AREAS_ATTRS, FACE_AREAS_DIMS
+
+    units = str(source_area.attrs.get("units", "")).strip().lower()
+    if units not in _UNIT_SPHERE_AREA_UNITS:
+        return None
+
+    values = np.asarray(source_area.values, dtype=np.float64)
+    if not (np.isfinite(values).all() and (values > 0).all()):
+        return None
+
+    return xr.DataArray(data=values, dims=FACE_AREAS_DIMS, attrs=FACE_AREAS_ATTRS)
 
 
 def _integration_face_areas(uxgrid, quadrature_rule, order):

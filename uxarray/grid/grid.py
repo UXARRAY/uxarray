@@ -1656,6 +1656,8 @@ class Grid:
 
         Notes
         -----
+        If the source grid file provides unit-sphere face areas (MPAS ``areaCell``,
+        SCRIP ``grid_area`` or ESMF ``elementArea`` in radians^2), those are returned.
         For HEALPix grids, this property returns theoretical equal areas to preserve
         the equal-area property. For other grid types, areas are computed geometrically,
         and results are equivalent to calling :py:meth:`~uxarray.Grid.compute_face_areas()`
@@ -1748,7 +1750,11 @@ class Grid:
     def face_jacobian(self):
         """Declare face_jacobian as a property."""
         if getattr(self, "_face_jacobian", None) is None:
-            _ = self.face_areas
+            if "face_areas" in self._ds:
+                # Areas read from the file (or HEALPix) carry no jacobian.
+                _, self._face_jacobian = self._compute_face_areas_and_jacobian()
+            else:
+                _ = self.face_areas
         return self._face_jacobian
 
     @property
