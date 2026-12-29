@@ -5,6 +5,15 @@ on:
   schedule:
      - cron: '0 0 * * *' # Daily “At 00:00”
 
+permissions:
+  contents: read
+
+# Replaces styfle/cancel-workflow-action: same behaviour with no third-party
+# action and no actions: write token grant.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     # if: |
@@ -23,18 +32,14 @@ jobs:
         os: [ "ubuntu-latest", "macos-latest", "windows-latest"]
         python-version: ["3.12", "3.13", "3.14"]
     steps:
-      - name: Cancel previous runs
-        uses: styfle/cancel-workflow-action@0.13.1
-        with:
-          access_token: ${{ github.token }}
-
       - name: checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ github.token }}
+          persist-credentials: false
 
       - name: conda_setup (x64)
-        uses: conda-incubator/setup-miniconda@v4
+        uses: conda-incubator/setup-miniconda@8ee1f361103df19b6f8c8655fd3967a8ecb162d5 # v4.0.1
         if: matrix.os != 'macos-14'
         with:
           activate-environment: uxarray_build
@@ -46,7 +51,7 @@ jobs:
           miniforge-version: "26.7.2-1"
 
       - name: conda_setup (ARM64)
-        uses: conda-incubator/setup-miniconda@v4
+        uses: conda-incubator/setup-miniconda@8ee1f361103df19b6f8c8655fd3967a8ecb162d5 # v4.0.1
         if: matrix.os == 'macos-14'
         with:
           activate-environment: uxarray_build
@@ -74,6 +79,8 @@ jobs:
           python -m pytest --doctest-modules uxarray/core/api.py uxarray/core/dataarray.py uxarray/core/dataset.py uxarray/grid/grid.py
 
   link-check:
+      # Same as the job id, so the status-check name does not change.
+      name: link-check
       if: github.event_name != 'pull_request'
       runs-on: ubuntu-latest
       defaults:
@@ -81,12 +88,14 @@ jobs:
           shell: bash -l {0}
       steps:
         - name: checkout
-          uses: actions/checkout@v7
+          uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          with:
+            persist-credentials: false
 
         - name: environment setup
           id: link-env-setup
           continue-on-error: true
-          uses: mamba-org/setup-micromamba@d7c9bd84e824b79d2af72a2d4196c7f4300d3476 # v2
+          uses: mamba-org/setup-micromamba@d7c9bd84e824b79d2af72a2d4196c7f4300d3476 # v3.0.0
           with:
             environment-file: ci/docs.yml
             cache-environment: true
@@ -96,7 +105,7 @@ jobs:
 
         - name: retry environment set up if failed
           if: steps.link-env-setup.outcome == 'failure'
-          uses: mamba-org/setup-micromamba@d7c9bd84e824b79d2af72a2d4196c7f4300d3476 # v2
+          uses: mamba-org/setup-micromamba@d7c9bd84e824b79d2af72a2d4196c7f4300d3476 # v3.0.0
           with:
             download-micromamba: false
             environment-file: ci/docs.yml
@@ -126,6 +135,8 @@ jobs:
               make linkcheck
 
   test-optional-deps:
+    # Same as the job id, so the status-check name does not change.
+    name: test-optional-deps
     # Ensures can install with various combinations of optional dependencies,
     # and that some corresponding tests pass or crash appropriately.
     # Just a single machine and single Python version should be good enough,
@@ -134,10 +145,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: setup-python
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
