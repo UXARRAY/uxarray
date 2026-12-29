@@ -2178,12 +2178,9 @@ class UxDataArray(UxSupportsArithmetic, xr.DataArray):
 
         if self._face_centered():
             if destination == "edge":
-                _difference = _calculate_edge_face_difference(
-                    self.values,
-                    self.uxgrid.edge_face_connectivity.values,
-                    self.uxgrid.n_edge,
-                )
-                dims[-1] = "n_edge"
+                # computed lazily for dask-backed data, keeping non-grid coords
+                _difference = _calculate_edge_face_difference(self)
+                dims = list(_difference.dims)
                 name = f"{var_name}edge_face_difference"
             elif destination == "face":
                 raise DataCenteringError(

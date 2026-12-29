@@ -107,6 +107,49 @@ class Gradient(DatasetBenchmark):
     track_peakmem_gradient.unit = "bytes"
 
 
+class Difference(DatasetBenchmark):
+    def setup(self, resolution, *args, **kwargs):
+        super().setup(resolution, *args, **kwargs)
+        uxgrid = self.uxds.uxgrid
+        # Connectivity is cached on the grid; build it so no sample pays for it
+        _ = uxgrid.edge_face_connectivity
+
+        # 12 time steps: in memory they run the threaded kernel, and chunked one
+        # per step they run the serial kernel once per chunk.
+        base = self.uxds[data_var].values
+        self.stacked = ux.UxDataArray(
+            np.broadcast_to(base, (12,) + base.shape).copy(),
+            dims=('time', 'n_face'), uxgrid=uxgrid,
+        )
+        self.chunked = self.stacked.chunk({'time': 1})
+
+        # Compiles both kernels: asv builds a fresh environment per commit
+        _ = self.stacked.difference()
+        _ = self.chunked.difference().compute()
+
+    def time_difference(self, resolution):
+        self.uxds[data_var].difference()
+
+    def time_difference_stacked(self, resolution):
+        self.stacked.difference()
+
+    def time_difference_chunked(self, resolution):
+        """Lazy input: graph build plus compute."""
+        self.chunked.difference().compute()
+
+    def track_peakmem_difference(self, resolution):
+        """Transient high-water allocation of ``difference()`` on the 12 stacked
+        steps, output included.
+
+        Held to one numba thread, as tracing serializes ``parallel=True``
+        kernels on tracemalloc's allocator lock.
+        """
+        with numba_threads(1):
+            return peak_allocated(lambda: self.stacked.difference())
+
+    track_peakmem_difference.unit = "bytes"
+
+
 class Integrate(DatasetBenchmark):
 
     def time_integrate(self, resolution):

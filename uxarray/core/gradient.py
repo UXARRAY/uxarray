@@ -1,6 +1,8 @@
+import math
 import warnings
 
 import numpy as np
+import xarray as xr
 from numba import njit, prange
 
 from uxarray.constants import INT_FILL_VALUE
@@ -10,24 +12,123 @@ from uxarray.errors import DataCenteringError
 from uxarray.utils.parallel import parallel_njit
 
 
-def _calculate_edge_face_difference(d_var, edge_faces, n_edge):
-    """Helper function for computing the aboslute difference between the data
-    values on each face that saddle each edge.
+@njit(cache=True, nogil=True)
+def _edge_face_difference_row(data, edge_faces, out):
+    """Writes ``|data[f0] - data[f1]|`` for each edge's two saddling faces into
+    ``out``, for the 1-D ``data`` (n_face).
 
-    Edges with only a single neighbor will default to a value of zero.
+    Edges with only one neighboring face (``f1`` is the fill value) get zero.
+    Every edge is computed in one pass, with no edge-sized temporaries.
     """
-    dims = list(d_var.shape[:-1])
-    dims.append(n_edge)
+    for e in range(edge_faces.shape[0]):
+        f1 = edge_faces[e, 1]
+        if f1 == INT_FILL_VALUE:
+            out[e] = 0
+        else:
+            out[e] = abs(data[edge_faces[e, 0]] - data[f1])
 
-    edge_face_diff = np.zeros(dims)
 
-    saddle_mask = edge_faces[:, 1] != INT_FILL_VALUE
+@njit(cache=True, nogil=True)
+def _edge_face_difference_rows(data, edge_faces, out):
+    """Each row of the 2-D ``data`` (rows, n_face) in turn, for dask-backed
+    blocks: dask already parallelizes over chunks."""
+    for r in range(data.shape[0]):
+        _edge_face_difference_row(data[r], edge_faces, out[r])
 
-    edge_face_diff[..., saddle_mask] = (
-        d_var[..., edge_faces[saddle_mask, 0]] - d_var[..., edge_faces[saddle_mask, 1]]
+
+@parallel_njit
+def _edge_face_difference_rows_parallel(data, edge_faces, out):
+    """The rows of the 2-D ``data`` in parallel, for in-memory arrays."""
+    for r in prange(data.shape[0]):
+        _edge_face_difference_row(data[r], edge_faces, out[r])
+
+
+def _edge_face_difference_block(block, edge_faces, parallel=False):
+    """Computes the face-to-edge difference of a NumPy ``block`` with the face
+    dimension last, returning the edge dimension last.
+
+    ``parallel`` permits the ``prange`` kernel, which is used only when there
+    is more than one row to spread across threads. It must be off for
+    dask-backed blocks (see the note on kernels in ``uxarray/grid/neighbors.py``).
+
+    float32 and float64 data are subtracted and returned in their own
+    precision, as numpy would. Integer (and boolean) data is subtracted exactly
+    in int64 and rounded once into the float64 output: promoting it to float64
+    first would round each operand, losing differences between values above
+    2**53. Anything else is promoted to float64.
+    """
+    if block.dtype in (np.float32, np.float64):
+        out_dtype = block.dtype
+    elif block.dtype.kind in "iub":
+        block = block.astype(np.int64, copy=False)
+        out_dtype = np.float64
+    else:
+        block = block.astype(np.float64)
+        out_dtype = np.float64
+    leading = block.shape[:-1]
+    n_edge = edge_faces.shape[0]
+    rows = block.reshape(math.prod(leading), block.shape[-1])
+    out = np.empty((rows.shape[0], n_edge), dtype=out_dtype)
+    if parallel and rows.shape[0] > 1:
+        _edge_face_difference_rows_parallel(rows, edge_faces, out)
+    else:
+        _edge_face_difference_rows(rows, edge_faces, out)
+    return out.reshape(*leading, n_edge)
+
+
+def _edge_face_difference_array(arr, edge_faces, out_dtype):
+    """Applies :func:`_edge_face_difference_block` to a NumPy array, or lazily
+    to each block of a dask array, with the face dimension last.
+
+    Dask input goes through ``map_blocks`` directly rather than
+    ``apply_ufunc(dask="parallelized")``, whose ``apply_gufunc`` adds two more
+    tasks per chunk (a reshaping layer and an output transpose).
+    """
+    if isinstance(arr, np.ndarray):
+        return _edge_face_difference_block(arr, edge_faces, parallel=True)
+    n_edge = edge_faces.shape[0]
+    return arr.map_blocks(
+        _edge_face_difference_block,
+        edge_faces=edge_faces,
+        parallel=False,
+        chunks=arr.chunks[:-1] + ((n_edge,),),
+        dtype=out_dtype,
+        meta=np.empty((0,) * arr.ndim, dtype=out_dtype),
     )
 
-    return np.abs(edge_face_diff)
+
+def _calculate_edge_face_difference(uxda):
+    """Absolute difference between the data values on the two faces that
+    saddle each edge, lazily for dask-backed data.
+
+    Edges with only a single neighbor default to a value of zero. Returns an
+    ``xr.DataArray`` with ``n_face`` replaced by ``n_edge`` in place.
+    """
+    edge_faces = uxda.uxgrid.edge_face_connectivity.values
+
+    # Any face can feed any edge, so n_face has to be a single chunk.
+    if uxda.chunks is not None:
+        uxda = uxda.chunk({"n_face": -1})
+
+    out_dtype = (
+        uxda.dtype if uxda.dtype in (np.float32, np.float64) else np.dtype(np.float64)
+    )
+
+    # In-memory data runs the threaded kernel; dask blocks run the serial one,
+    # as dask already parallelizes over chunks.
+    result = xr.apply_ufunc(
+        _edge_face_difference_array,
+        uxda,
+        kwargs={"edge_faces": edge_faces, "out_dtype": out_dtype},
+        input_core_dims=[["n_face"]],
+        output_core_dims=[["n_edge"]],
+        dask="allowed",
+        keep_attrs=False,
+    )
+
+    # apply_ufunc appends the core dim last; put n_edge where n_face was.
+    dims = tuple("n_edge" if d == "n_face" else d for d in uxda.dims)
+    return result if result.dims == dims else result.transpose(*dims)
 
 
 def _calculate_edge_node_difference(d_var, edge_nodes):
