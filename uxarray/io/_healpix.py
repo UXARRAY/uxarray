@@ -1,7 +1,6 @@
 from typing import Any
 
 import numpy as np
-import polars as pl
 import xarray as xr
 
 from uxarray.constants import INT_DTYPE
@@ -139,6 +138,8 @@ def _populate_healpix_boundaries(ds):
         A dataset representing a HEALPix grid in the UGRID conventions.
 
     """
+    import polars as pl
+
     # Get corners of all the pixels at once
 
     n_side = ds.attrs["n_side"]
