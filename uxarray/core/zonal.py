@@ -16,48 +16,80 @@ from uxarray.grid.utils import (
 
 
 def _compute_non_conservative_zonal_mean(uxda, latitudes, use_robust_weights=False):
-    """Computes the non-conservative zonal mean across one or more latitudes."""
-    import dask.array as da
+    """Computes the non-conservative zonal mean across one or more latitudes.
 
-    uxgrid = uxda.uxgrid
-    n_nodes_per_face = uxgrid.n_nodes_per_face.values
+    The face weights at each latitude depend only on the grid, never on the
+    data, so they are assembled once into a sparse ``(n_lat, n_face)`` operator
+    and applied to the data in a single pass.
 
-    face_axis = uxda.get_axis_num("n_face")
-
-    shape = list(uxda.shape)
-    shape[face_axis] = len(latitudes)
-
+    Returns
+    -------
+    result : numpy.ndarray or dask.array.Array
+        ``uxda``'s data with the ``n_face`` axis replaced, in place, by one
+        entry per latitude. Latitudes with no usable faces are NaN.
+    """
     if np.issubdtype(uxda.dtype, np.integer) or np.issubdtype(uxda.dtype, np.bool_):
         # Promote integers/bools so we can represent NaNs
-        result_dtype = np.float64
+        result_dtype = np.dtype(np.float64)
     else:
         # Preserve existing float/complex dtype
         result_dtype = uxda.dtype
 
-    if isinstance(uxda.data, da.Array):
-        # Pre-fill with NaNs so empty slices stay missing without extra work
-        result = da.full(shape, np.nan, dtype=result_dtype)
-    else:
-        # Create a NumPy array for storing results
-        result = np.full(shape, np.nan, dtype=result_dtype)
+    operator, valid = _build_zonal_line_operator(
+        uxda.uxgrid, latitudes, use_robust_weights
+    )
+    return _apply_face_operator(uxda, operator, valid, result_dtype)
+
+
+def _build_zonal_line_operator(uxgrid, latitudes, use_robust_weights=False):
+    """Sparse operator holding each latitude's face weights.
+
+    Row ``i`` holds the weights of the faces that intersect ``latitudes[i]``.
+    The weights are already normalized to sum to 1 per row, so applying the
+    operator yields the zonal mean directly.
+
+    Candidate faces whose weight is exactly zero (they only touch the
+    latitude) are stored as explicit zeros, so a NaN in such a face still
+    makes that latitude NaN, as a dense weighted sum would.
+
+    Parameters
+    ----------
+    uxgrid : Grid
+    latitudes : array-like
+        Latitudes in degrees.
+    use_robust_weights : bool, default=False
+        Use the sweep-line weights instead of the arc-length weights.
+
+    Returns
+    -------
+    operator : scipy.sparse.csr_array, shape (n_lat, n_face)
+    valid : numpy.ndarray of bool, shape (n_lat,)
+        False where no face intersects the latitude or the weights are
+        degenerate. Those rows are empty and their result is NaN.
+    """
+    from scipy import sparse
+
+    n_lat = len(latitudes)
 
     # Grid arrays are read once here and passed to the per-latitude subset
     # builder. The whole-grid (n_face, n_max, 2, 3) edge array is never
     # materialized; only the faces intersecting each latitude are built, so peak
     # memory scales with the candidate count (~1% of n_face) instead of n_face.
+    n_nodes_per_face = uxgrid.n_nodes_per_face.values
     face_node_connectivity = uxgrid.face_node_connectivity.values
     n_max_face_edges = uxgrid.n_max_face_nodes
     node_x = uxgrid.node_x.values
     node_y = uxgrid.node_y.values
     node_z = uxgrid.node_z.values
-
     bounds = uxgrid.bounds.values
 
-    for i, lat in enumerate(latitudes):
-        face_indices = uxda.uxgrid.get_faces_at_constant_latitude(lat)
+    row_faces = []
+    row_weights = []
+    counts = np.zeros(n_lat, dtype=np.int64)
+    valid = np.zeros(n_lat, dtype=bool)
 
-        idx = [slice(None)] * result.ndim
-        idx[face_axis] = i
+    for i, lat in enumerate(latitudes):
+        face_indices = uxgrid.get_faces_at_constant_latitude(lat)
 
         if face_indices.size == 0:
             # No intersecting faces for this latitude
@@ -84,20 +116,159 @@ def _compute_non_conservative_zonal_mean(uxda, latitudes, use_robust_weights=Fal
             w = _zonal_face_weights(fe, b, nn, z)
 
         total = w.sum()
-
         if total == 0.0 or not np.isfinite(total):
-            # If weights collapse to zero, keep the pre-filled NaNs
+            # Degenerate weights: leave the row empty so the result is NaN
             continue
 
-        data_slice = uxda.isel(n_face=face_indices, ignore_grid=True).data
-        w_shape = [1] * data_slice.ndim
-        w_shape[face_axis] = w.size
-        w_reshaped = w.reshape(w_shape)
-        weighted = (data_slice * w_reshaped).sum(axis=face_axis) / total
+        row_faces.append(face_indices)
+        row_weights.append(w)
+        counts[i] = face_indices.size
+        valid[i] = True
 
-        result[tuple(idx)] = weighted
+    # Row i of the CSR operator spans indices[indptr[i]:indptr[i + 1]]
+    indptr = np.concatenate(([0], np.cumsum(counts)))
+    if row_faces:
+        indices = np.concatenate(row_faces)
+        weights = np.concatenate(row_weights)
+    else:
+        indices = np.empty(0, dtype=np.int64)
+        weights = np.empty(0, dtype=np.float64)
 
-    return result
+    operator = sparse.csr_array(
+        (weights, indices, indptr), shape=(n_lat, uxgrid.n_face)
+    )
+    return operator, valid
+
+
+def _apply_face_operator(uxda, operator, valid, out_dtype):
+    """Apply a sparse ``(n_out, n_face)`` operator to ``uxda`` along ``n_face``.
+
+    Each block is contracted on its own by a CSR kernel that reads the input in
+    place, so no block is copied, transposed or upcast. For dask input every
+    ``n_face`` chunk gives a partial result for the columns it holds, and the
+    partials are summed, so ``n_face`` is never merged into one chunk and the
+    peak memory follows the input chunk size. The graph has a fixed number of
+    layers however many rows the operator has.
+
+    Parameters
+    ----------
+    uxda : UxDataArray
+    operator : scipy.sparse.csr_array, shape (n_out, n_face)
+    valid : numpy.ndarray of bool, shape (n_out,)
+        Rows to keep; the result is NaN where this is False.
+    out_dtype : numpy.dtype
+
+    Returns
+    -------
+    result : numpy.ndarray or dask.array.Array
+        ``uxda``'s data with ``n_face`` replaced, in place, by the ``n_out``
+        operator rows.
+    """
+    import dask.array as da
+
+    face_axis = uxda.get_axis_num("n_face")
+    n_out = operator.shape[0]
+    acc_dtype = np.result_type(uxda.dtype, np.float64)
+
+    if not isinstance(uxda.data, da.Array):
+        values = np.moveaxis(np.asarray(uxda.data), face_axis, -1)
+        result = _apply_block(values, operator, valid, acc_dtype, out_dtype)
+        return np.moveaxis(result, -1, face_axis)
+
+    values = da.moveaxis(uxda.data, face_axis, -1)
+    face_chunks = values.chunks[-1]
+
+    if len(face_chunks) == 1:
+        result = values.map_blocks(
+            _apply_block,
+            operator=operator,
+            valid=valid,
+            acc_dtype=acc_dtype,
+            out_dtype=out_dtype,
+            chunks=values.chunks[:-1] + ((n_out,),),
+            dtype=out_dtype,
+        )
+        return da.moveaxis(result, -1, face_axis)
+
+    # One partial per n_face chunk, stacked on a new axis of length 1 per chunk.
+    face_offsets = np.cumsum((0,) + face_chunks)
+    partials = values.map_blocks(
+        _partial_block,
+        operator=operator,
+        face_offsets=face_offsets,
+        acc_dtype=acc_dtype,
+        chunks=values.chunks[:-1] + ((1,) * len(face_chunks), (n_out,)),
+        new_axis=values.ndim,
+        dtype=acc_dtype,
+        meta=np.empty((0,) * (values.ndim + 1), dtype=acc_dtype),
+    )
+    result = partials.sum(axis=-2).map_blocks(
+        _finish_block, valid=valid, out_dtype=out_dtype, dtype=out_dtype
+    )
+    return da.moveaxis(result, -1, face_axis)
+
+
+def _apply_block(block, operator, valid, acc_dtype, out_dtype):
+    """Apply the whole operator to a block that holds every face."""
+    return _finish_block(_apply_csr_block(block, operator, acc_dtype), valid, out_dtype)
+
+
+def _partial_block(block, operator, face_offsets, acc_dtype, block_info=None):
+    """Contract one dask block with the operator columns it holds."""
+    chunk = block_info[0]["chunk-location"][-1]
+    columns = operator[:, face_offsets[chunk] : face_offsets[chunk + 1]]
+    return _apply_csr_block(block, columns, acc_dtype)[..., np.newaxis, :]
+
+
+def _finish_block(partial, valid, out_dtype):
+    """Blank invalid rows and cast to the output dtype."""
+    out = partial.astype(out_dtype)
+    out[..., ~valid] = np.nan
+    return out
+
+
+def _apply_csr_block(values, operator, acc_dtype):
+    """Apply a CSR operator along the trailing axis of ``values``.
+
+    Explicit zero weights are kept, so a NaN in a face that only touches a row
+    still makes that row NaN (``0 * NaN`` is NaN).
+    """
+    squeeze = values.ndim == 1
+    if squeeze:
+        values = values[np.newaxis]
+    out = np.zeros(values.shape[:-1] + (operator.shape[0],), dtype=acc_dtype)
+    # Loop over all but the last two axes so no block is reshaped (a copy
+    # when it is not contiguous).
+    for index in np.ndindex(values.shape[:-2]):
+        x = values[index]
+        # Walk the faces in memory order: along the lead axis when n_face is
+        # the outer axis in memory, along the faces otherwise.
+        lead_inner = x.shape[0] > 1 and abs(x.strides[0]) < abs(x.strides[1])
+        _csr_matmul(
+            x, operator.indptr, operator.indices, operator.data, out[index], lead_inner
+        )
+    return out[0] if squeeze else out
+
+
+@njit(cache=True)
+def _csr_matmul(x, indptr, indices, weights, out, lead_inner):
+    """``out[t, i] = sum_k weights[k] * x[t, indices[k]]`` over row ``i``."""
+    n_lead = x.shape[0]
+    n_out = indptr.size - 1
+    if lead_inner:
+        for i in range(n_out):
+            for k in range(indptr[i], indptr[i + 1]):
+                w = weights[k]
+                f = indices[k]
+                for t in range(n_lead):
+                    out[t, i] += w * x[t, f]
+    else:
+        for t in range(n_lead):
+            for i in range(n_out):
+                acc = out[t, i]
+                for k in range(indptr[i], indptr[i + 1]):
+                    acc += weights[k] * x[t, indices[k]]
+                out[t, i] = acc
 
 
 @njit(cache=True)

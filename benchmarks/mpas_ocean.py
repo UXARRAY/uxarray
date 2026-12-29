@@ -321,9 +321,21 @@ class ZonalAverage(DatasetBenchmark):
         super().setup(resolution, *args, **kwargs)
         bounds = self.uxds.uxgrid.bounds
 
+        # 12 time steps, one chunk each: the time axis is the parallel axis.
+        base = self.uxds[data_var].values
+        self.chunked = ux.UxDataArray(
+            np.broadcast_to(base, (12,) + base.shape).copy(),
+            dims=('time', 'n_face'), uxgrid=self.uxds.uxgrid,
+        ).chunk({'time': 1})
+
     def time_zonal_average(self, resolution):
         lat_step = 10
         self.uxds['bottomDepth'].zonal_mean(lat=(-45, 45, lat_step))
+
+    def time_zonal_average_chunked(self, resolution):
+        """Lazy input at 1-degree latitudes: graph build plus compute. Any
+        per-latitude growth of the dask graph shows up here."""
+        self.chunked.zonal_mean(lat=(-45, 45, 1)).compute()
 
 
 class AzimuthalAverage(DatasetBenchmark):
