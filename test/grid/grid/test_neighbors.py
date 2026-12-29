@@ -170,13 +170,14 @@ def test_construct_edge_face_distances(gridpath):
     Test _construct_edge_face_distances by verifying known great-circle distances
     between face centers on a unit sphere.
     """
-    face_lon = np.array([0, 0, 90, 90, -45])
-    face_lat = np.array([0, 90, 0, 90, 0])
+    face_lon = np.array([0, 0, 90, 90, -45, 10, 10])
+    face_lat = np.array([0, 90, 0, 90, 0, 8, 8])
     edge_faces = np.array([
             [0, 1],  # from (0,0) to (0,90)
             [0, 2],  # from (0,0) to (90,0)
             [1, 3],  # from (0,90) to (90,90) — both poles, same point
             [2, 4],  # from (90,0) to (-45,0)
+            [5, 6],  # both at (10,8), where rounding gives a cosine above 1
         ])
 
     # Expected great-circle distances in radians
@@ -184,7 +185,8 @@ def test_construct_edge_face_distances(gridpath):
         np.pi / 2,  # 0 → 1
         np.pi / 2,  # 0 → 2
         0.0,  # 1 → 3
-        3 * np.pi / 4  # 2 → 4
+        3 * np.pi / 4,  # 2 → 4
+        0.0,  # 5 → 6
     ])
 
     # Run the function under test

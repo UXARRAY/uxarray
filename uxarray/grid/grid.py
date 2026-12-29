@@ -768,17 +768,13 @@ class Grid:
 
         This method writes face_lon, face_lat, face_x, face_y, and face_z
         directly to this grid object, overwriting existing values if present.
+        Stored values that depend on the face centers (max_face_radius,
+        edge_face_distances, and the search trees) are dropped,
+        and computed again from the new centers when they are next needed.
 
         It is usually only necessary if using a non-default method like "welzl";
         any missing arrays are otherwise automatically constructed
         upon first access, using the default method ("cartesian average").
-
-        .. warning::
-            Known issues: (1) "welzl" method currently gives the wrong face_x/y/z
-            (but lon and lat are correct), and (2) if face_x/y/z exist,
-            the default ("cartesian average") method reuses them instead of recomputing,
-            and infers face_lon/lat from the re-used values.
-            See: https://github.com/UXARRAY/uxarray/issues/1954.
 
         Parameters
         ----------
@@ -805,6 +801,15 @@ class Grid:
                 "Invalid method. Expected one of ['cartesian average', 'welzl']; "
                 f"got {method!r}, in {type(self).__name__}.construct_face_centers()"
             )
+
+        # These depend on the face centers. Drop them, so that the next access
+        # computes them from the new centers instead of returning the old values.
+        self._ds = self._ds.drop_vars(
+            ["max_face_radius", "edge_face_distances"], errors="ignore"
+        )
+        self._kdtrees.pop("face", None)
+        self._ball_tree = None
+        self._kd_tree = None
 
     def __repr__(self):
         """Constructs a string representation of the contents of a ``Grid``."""

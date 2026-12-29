@@ -4,7 +4,7 @@ import numpy as np
 import xarray as xr
 from numba import njit, prange
 
-from uxarray.constants import ERROR_TOLERANCE
+from uxarray.constants import ERROR_TOLERANCE, INT_FILL_VALUE
 from uxarray.conventions import ugrid
 from uxarray.errors import DimensionError
 from uxarray.grid.utils import _small_angle_of_2_vectors
@@ -239,7 +239,7 @@ def _populate_face_centroids(grid, repopulate=False):
         n_nodes_per_face = grid.n_nodes_per_face.values
 
         # Construct the centroids if there are none stored
-        if "face_x" not in grid._ds:
+        if "face_x" not in grid._ds or repopulate:
             centroid_x, centroid_y, centroid_z = _construct_face_centroids(
                 node_x, node_y, node_z, face_nodes, n_nodes_per_face
             )
@@ -312,10 +312,15 @@ def _construct_face_centroids(node_x, node_y, node_z, face_nodes, n_nodes_per_fa
 
     for face_idx in prange(face_nodes.shape[0]):
         n_max_nodes = n_nodes_per_face[face_idx]
+        nodes = face_nodes[face_idx, 0:n_max_nodes]
+        if INT_FILL_VALUE in nodes:
+            # not all fill values are at the end, e.g. in MPAS dual grids
+            nodes = face_nodes[face_idx]
+            nodes = nodes[nodes != INT_FILL_VALUE]
         # Compute Cartesian Average
-        x = np.mean(node_x[face_nodes[face_idx, 0:n_max_nodes]])
-        y = np.mean(node_y[face_nodes[face_idx, 0:n_max_nodes]])
-        z = np.mean(node_z[face_nodes[face_idx, 0:n_max_nodes]])
+        x = np.mean(node_x[nodes])
+        y = np.mean(node_y[nodes])
+        z = np.mean(node_z[nodes])
 
         # Normalize coordinates
         x, y, z = _normalize_xyz_scalar(x, y, z)
@@ -518,7 +523,9 @@ def _populate_face_centerpoints(grid, repopulate=False):
             node_lon, node_lat, face_nodes, n_nodes_per_face
         )
     # get the cartesian coordinates of the centerpoints
-    ctrpt_x, ctrpt_y, ctrpt_z = _lonlat_rad_to_xyz(centerpoint_lon, centerpoint_lat)
+    ctrpt_x, ctrpt_y, ctrpt_z = _lonlat_rad_to_xyz(
+        np.deg2rad(centerpoint_lon), np.deg2rad(centerpoint_lat)
+    )
 
     # set the grid variables for centerpoints
     if "face_lon" not in grid._ds or repopulate:

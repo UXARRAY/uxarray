@@ -1191,11 +1191,11 @@ def _construct_edge_face_distances(face_lon, face_lat, edge_faces):
     edge_lat_a = np.deg2rad(face_lat[edge_faces[saddle_mask, 0]])
     edge_lat_b = np.deg2rad(face_lat[edge_faces[saddle_mask, 1]])
 
-    # arc length
-    edge_face_distances[saddle_mask] = np.arccos(
-        np.sin(edge_lat_a) * np.sin(edge_lat_b)
-        + np.cos(edge_lat_a) * np.cos(edge_lat_b) * np.cos(edge_lon_a - edge_lon_b)
-    )
+    # cosine of the arc length, which rounding can put above 1 if both centers are equal
+    cosine = np.sin(edge_lat_a) * np.sin(edge_lat_b) + np.cos(edge_lat_a) * np.cos(
+        edge_lat_b
+    ) * np.cos(edge_lon_a - edge_lon_b)
+    edge_face_distances[saddle_mask] = np.arccos(np.minimum(cosine, 1.0))
 
     return edge_face_distances
 
