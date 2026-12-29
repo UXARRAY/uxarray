@@ -1,14 +1,16 @@
 import numpy as np
 import numpy.testing as nt
 import pandas as pd
-import polars as pl
 import pytest
-from polars.testing import assert_frame_equal
 
 import uxarray as ux
 from uxarray.constants import ERROR_TOLERANCE, INT_FILL_VALUE
 from uxarray.grid.coordinates import _lonlat_rad_to_xyz
-from uxarray.grid.integrate import _get_zonal_face_interval, _process_overlapped_intervals
+from uxarray.grid.integrate import (
+    _get_zonal_face_interval,
+    _lon_rad_from_xyz,
+    _process_overlapped_intervals,
+)
 
 
 def test_get_zonal_face_interval():
@@ -34,7 +36,7 @@ def test_get_zonal_face_interval():
     })
     expected_interval_df_sorted = expected_interval_df.sort_values(by='start').reset_index(drop=True)
 
-    actual_values_sorted = interval_df[['start', 'end']].to_numpy()
+    actual_values_sorted = interval_df
     expected_values_sorted = expected_interval_df_sorted[['start', 'end']].to_numpy()
 
     nt.assert_array_almost_equal(actual_values_sorted, expected_values_sorted, decimal=13)
@@ -63,8 +65,7 @@ def test_get_zonal_face_interval_empty_interval():
     ])
 
     res = _get_zonal_face_interval(face_edges_cart, latitude_cart, face_latlon_bounds)
-    expected_res = pl.DataFrame({"start": [0.0], "end": [0.0]})
-    assert_frame_equal(res, expected_res)
+    nt.assert_array_equal(res, [[0.0, 0.0]])
 
 
 def test_get_zonal_face_interval_encompass_pole():
@@ -92,14 +93,12 @@ def test_get_zonal_face_interval_encompass_pole():
         [np.arcsin(0.9992005658145248), 0.5 * np.pi],
         [0, 2 * np.pi]
     ])
-    expected_df = pl.DataFrame({
-        'start': [0.000000, 1.101091, 2.357728, 3.614365, 4.871002, 6.127640],
-        'end': [0.331721, 1.588358, 2.844995, 4.101632, 5.358270, 6.283185]
-    })
+    expected_starts = [0.000000, 1.101091, 2.357728, 3.614365, 4.871002, 6.127640]
+    expected_ends = [0.331721, 1.588358, 2.844995, 4.101632, 5.358270, 6.283185]
 
     res = _get_zonal_face_interval(face_edges_cart, latitude_cart, face_latlon_bounds)
 
-    assert_frame_equal(res, expected_df)
+    nt.assert_allclose(res, np.column_stack([expected_starts, expected_ends]), rtol=1e-5, atol=1e-8)
 
 
 def test_get_zonal_face_interval_FILL_VALUE():
@@ -127,7 +126,7 @@ def test_get_zonal_face_interval_FILL_VALUE():
     })
     expected_interval_df_sorted = expected_interval_df.sort_values(by='start').reset_index(drop=True)
 
-    actual_values_sorted = interval_df[['start', 'end']].to_numpy()
+    actual_values_sorted = interval_df
     expected_values_sorted = expected_interval_df_sorted[['start', 'end']].to_numpy()
 
     nt.assert_array_almost_equal(actual_values_sorted, expected_values_sorted, decimal=13)
@@ -157,7 +156,7 @@ def test_get_zonal_face_interval_GCA_constLat():
     })
     expected_interval_df_sorted = expected_interval_df.sort_values(by='start').reset_index(drop=True)
 
-    actual_values_sorted = interval_df[['start', 'end']].to_numpy()
+    actual_values_sorted = interval_df
     expected_values_sorted = expected_interval_df_sorted[['start', 'end']].to_numpy()
 
     nt.assert_array_almost_equal(actual_values_sorted, expected_values_sorted, decimal=13)
@@ -185,7 +184,7 @@ def test_get_zonal_face_interval_equator():
     })
     expected_interval_df_sorted = expected_interval_df.sort_values(by='start').reset_index(drop=True)
 
-    actual_values_sorted = interval_df[['start', 'end']].to_numpy()
+    actual_values_sorted = interval_df
     expected_values_sorted = expected_interval_df_sorted[['start', 'end']].to_numpy()
 
     nt.assert_array_almost_equal(actual_values_sorted, expected_values_sorted, decimal=13)
@@ -220,14 +219,9 @@ def test_process_overlapped_intervals_overlap_and_gap():
         },
     ]
 
-    # Create Polars DataFrame with explicit types
-    df = pl.DataFrame(
-        {
-            'start': pl.Series([x['start'] for x in intervals_data], dtype=pl.Float64),
-            'end': pl.Series([x['end'] for x in intervals_data], dtype=pl.Float64),
-            'face_index': pl.Series([x['face_index'] for x in intervals_data], dtype=pl.Int64)
-        }
-    )
+    starts = np.array([x['start'] for x in intervals_data], dtype=np.float64)
+    ends = np.array([x['end'] for x in intervals_data], dtype=np.float64)
+    face_indices = np.array([x['face_index'] for x in intervals_data], dtype=np.int64)
 
     # Expected results
     expected_overlap_contributions = {
@@ -239,7 +233,10 @@ def test_process_overlapped_intervals_overlap_and_gap():
     }
 
     # Process intervals
-    overlap_contributions, total_length = _process_overlapped_intervals(df)
+    # Two spare face slots, which must get no contribution
+    overlap_contributions, total_length = _process_overlapped_intervals(
+        starts, ends, face_indices, len(expected_overlap_contributions) + 2
+    )
 
     # Assertions
     assert abs(total_length - 340.0) < 1e-10  # Using small epsilon for float comparison
@@ -249,12 +246,12 @@ def test_process_overlapped_intervals_overlap_and_gap():
         assert abs(overlap_contributions[face_idx] - expected_value) < 1e-10, \
             f"Mismatch for face_index {face_idx}: expected {expected_value}, got {overlap_contributions[face_idx]}"
 
-    # Check that we have all expected face indices
-    assert set(overlap_contributions.keys()) == set(expected_overlap_contributions.keys()), \
+    # Check that exactly the expected faces contribute
+    assert set(np.flatnonzero(overlap_contributions)) == set(expected_overlap_contributions), \
         "Mismatch in face indices"
 
     # Check total contributions sum matches total length
-    assert abs(sum(overlap_contributions.values()) - total_length) < 1e-10, \
+    assert abs(overlap_contributions.sum() - total_length) < 1e-10, \
         "Sum of contributions doesn't match total length"
 
 
@@ -287,14 +284,9 @@ def test_process_overlapped_intervals_antimeridian():
         },
     ]
 
-    # Create Polars DataFrame with explicit types
-    df = pl.DataFrame(
-        {
-            'start': pl.Series([x['start'] for x in intervals_data], dtype=pl.Float64),
-            'end': pl.Series([x['end'] for x in intervals_data], dtype=pl.Float64),
-            'face_index': pl.Series([x['face_index'] for x in intervals_data], dtype=pl.Int64)
-        }
-    )
+    starts = np.array([x['start'] for x in intervals_data], dtype=np.float64)
+    ends = np.array([x['end'] for x in intervals_data], dtype=np.float64)
+    face_indices = np.array([x['face_index'] for x in intervals_data], dtype=np.int64)
 
     # Expected results for antimeridian case
     expected_overlap_contributions = {
@@ -305,7 +297,10 @@ def test_process_overlapped_intervals_antimeridian():
     }
 
     # Process intervals
-    overlap_contributions, total_length = _process_overlapped_intervals(df)
+    # Two spare face slots, which must get no contribution
+    overlap_contributions, total_length = _process_overlapped_intervals(
+        starts, ends, face_indices, len(expected_overlap_contributions) + 2
+    )
 
     # Assert total length
     assert abs(total_length - 350.0) < 1e-10, \
@@ -316,9 +311,30 @@ def test_process_overlapped_intervals_antimeridian():
         assert abs(overlap_contributions[face_idx] - expected_value) < 1e-10, \
             f"Mismatch for face_index {face_idx}: expected {expected_value}, got {overlap_contributions[face_idx]}"
 
-    # Verify all expected face indices are present
-    assert set(overlap_contributions.keys()) == set(expected_overlap_contributions.keys()), \
+    # Verify that exactly the expected faces contribute
+    assert set(np.flatnonzero(overlap_contributions)) == set(expected_overlap_contributions), \
         "Mismatch in face indices"
+
+
+@pytest.mark.parametrize("face_indices", [[0, 2], [-1, 0]])
+def test_process_overlapped_intervals_face_index_out_of_range(face_indices):
+    starts = np.array([0.0, 1.0])
+    ends = np.array([1.0, 2.0])
+    with pytest.raises(ValueError, match="face_indices must lie in"):
+        _process_overlapped_intervals(starts, ends, np.array(face_indices), 2)
+
+
+def test_process_overlapped_intervals_length_mismatch():
+    with pytest.raises(ValueError, match="same length"):
+        _process_overlapped_intervals(
+            np.array([0.0, 1.0]), np.array([1.0]), np.array([0, 1]), 2
+        )
+
+
+def test_lon_rad_from_xyz_negative_zero():
+    # atan2 keeps the sign of -0.0; the longitude should be +0.0 like `_xyz_to_lonlat_rad`
+    lon = _lon_rad_from_xyz(1.0, -0.0, 0.0)
+    assert lon == 0.0 and not np.signbit(lon)
 
 
 def test_get_zonal_face_interval_pole():
@@ -341,9 +357,7 @@ def test_get_zonal_face_interval_pole():
     ])
     constLat_cart = -0.9986295347545738
 
-    weight_df = _get_zonal_face_interval(face_edges_cart, constLat_cart, face_bounds)
-    df_null_counts = weight_df.null_count()
+    intervals = _get_zonal_face_interval(face_edges_cart, constLat_cart, face_bounds)
+    total_nans = np.isnan(intervals).sum()
 
-    total_nulls = df_null_counts.to_numpy().sum()
-
-    assert total_nulls == 0, f"Found {total_nulls} null values in the DataFrame"
+    assert total_nans == 0, f"Found {total_nans} NaN values in the intervals"
