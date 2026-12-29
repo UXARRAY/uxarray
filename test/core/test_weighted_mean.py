@@ -339,3 +339,68 @@ def test_weighted_mean_special_values_skip_nan_products(datum, weight, chunked):
     with np.errstate(invalid="ignore"):
         expected = np.nansum(values * weights) / np.nansum(weights)
     nt.assert_allclose(arr.weighted_mean(weights=weights).values, expected, rtol=1e-12)
+
+
+def test_weighted_mean_bool_int_and_timedelta_data():
+    """Bool and narrow integer data add up as in ``np.sum``, in the default
+    integer rather than in their own dtype, and timedelta data still works."""
+    uxds = ux.tutorial.open_dataset("outCSne30-timeseries")
+    psi = uxds["psi"].isel(time=0)
+    north = uxds.uxgrid.face_lat.values > 0
+
+    above = psi > 30
+    expected = above.values[north].sum() / north.sum()
+    nt.assert_allclose(above.weighted_mean(weights=north).item(), expected, rtol=1e-12)
+
+    counts = (psi * 100).astype("int16")
+    assert counts.values[north].sum() > np.iinfo(np.int16).max
+    expected = counts.values[north].astype(np.int64).sum() / north.sum()
+    nt.assert_allclose(counts.weighted_mean(weights=north).item(), expected, rtol=1e-12)
+
+    hours = np.where(north, 3, 1).astype("timedelta64[h]").astype("timedelta64[ns]")
+    since_rain = psi.copy(data=hours)
+    mean = since_rain.weighted_mean()
+    assert mean.dtype == np.dtype("timedelta64[ns]")
+    assert mean.values / np.timedelta64(1, "h") == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("weights_dtype", [None, "bool", "int16", "float32"])
+@pytest.mark.parametrize(
+    "dtype", ["bool", "int8", "int16", "uint8", "uint64", "float16", "float32", "complex64"]
+)
+def test_weighted_mean_dtypes_match_product_sum(dtype, weights_dtype, chunked):
+    """Same value and dtype as ``(data * weights).sum() / weights.sum()``."""
+    arr = ux.tutorial.open_dataset("outCSne30-timeseries")['psi'].isel(time=slice(0, 3))
+    rng = np.random.default_rng(0)
+    arr = arr.copy(data=rng.integers(0, 4, arr.shape).astype(dtype))
+    n_face = arr.sizes['n_face']
+    if weights_dtype is None:
+        weights = None
+        weights_da = xr.DataArray(arr.uxgrid.face_areas.values, dims=('n_face',))
+    else:
+        weights = rng.integers(0, 5, n_face).astype(weights_dtype)
+        weights_da = xr.DataArray(weights, dims=('n_face',))
+    if chunked:
+        arr = arr.chunk(n_face=1000)
+
+    expected = ((arr * weights_da).sum('n_face') / weights_da.sum()).compute()
+    result = arr.weighted_mean(weights=weights).compute()
+    assert result.dtype == expected.dtype
+    rtol = 2e-3 if dtype == "float16" else 3e-7
+    nt.assert_allclose(result.values, expected.values, rtol=rtol)
+
+
+def test_weighted_grid_sum_float32_accumulates_in_float64():
+    """A long float32 axis adds up about as accurately as ``np.sum``'s
+    pairwise sum; a running float32 sum would be off by ~1e-5 here."""
+    from uxarray.utils.computing import _skipna_dot_numpy
+
+    rng = np.random.default_rng(0)
+    values = rng.random((2, 2_000_000)).astype(np.float32) + 280
+    weights = rng.random(2_000_000).astype(np.float32)
+    exact = values.astype(np.float64) @ weights.astype(np.float64)
+
+    result = _skipna_dot_numpy(values, weights)
+    assert result.dtype == np.float32
+    nt.assert_allclose(result, exact, rtol=1e-6)

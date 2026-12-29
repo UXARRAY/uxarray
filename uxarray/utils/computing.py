@@ -640,6 +640,9 @@ def acc_sqrt_re(value, error=0.0):
 
 # Weighted sum over a grid dimension
 
+# dtype kinds einsum contracts: bool, integer, float and complex
+_EINSUM_KINDS = frozenset("biufc")
+
 
 def _weighted_grid_sum(data, weights, dim):
     """Sum of ``data * weights`` over ``dim``, skipping products that are NaN.
@@ -649,6 +652,9 @@ def _weighted_grid_sum(data, weights, dim):
     contracts with ``einsum`` instead, so it holds no product of ``data`` and
     ``weights`` unless a block holds a NaN product.
     """
+    if data.dtype.kind not in _EINSUM_KINDS or weights.dtype.kind not in _EINSUM_KINDS:
+        # e.g. timedelta64, which einsum cannot contract: the product it is
+        return (data * weights).sum(dim)
     # "inner" as in xr.dot and in data * weights under the default
     # arithmetic_join
     return xr.apply_ufunc(
@@ -669,8 +675,22 @@ def _skipna_dot(values, weights):
     return _skipna_dot_numpy(values, weights)
 
 
+def _sum_dtype(values_dtype, weights_dtype):
+    """dtype of ``(values * weights).sum()``. ``np.sum`` widens bool and
+    integers narrower than the default integer, where ``einsum`` would add
+    up in the dtype of the product, so that bool ``or``s and int16 wraps."""
+    product = np.result_type(values_dtype, weights_dtype)
+    return np.zeros(1, dtype=product).sum().dtype
+
+
 def _skipna_dot_numpy(values, weights):
-    total = np.einsum("...i,i->...", values, weights)
+    dtype = _sum_dtype(values.dtype, weights.dtype)
+    # einsum adds up term after term, so its error grows with the length of the
+    # axis, unlike the pairwise sum of np.sum. Narrow floats add up in float64
+    # instead (buffered by einsum, not copied) and round back once at the end.
+    accumulate = np.promote_types(dtype, np.float64) if dtype.kind in "fc" else dtype
+    total = np.einsum("...i,i->...", values, weights, dtype=accumulate)
+    total = np.asarray(total).astype(dtype, copy=False)
     # NaN propagates through the einsum, so a NaN-free result means no product
     # was NaN and skipping would have dropped nothing. Only otherwise is the
     # product held, to drop its NaN terms.
@@ -690,7 +710,7 @@ def _skipna_dot_dask(values, weights):
     _, (values, weights) = da.core.unify_chunks(
         values, tuple(range(np.ndim(values))), weights, (np.ndim(values) - 1,)
     )
-    dtype = np.result_type(values.dtype, weights.dtype)
+    dtype = _sum_dtype(values.dtype, weights.dtype)
     partials = da.map_blocks(
         _skipna_dot_keepdims,
         values,
