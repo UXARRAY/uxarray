@@ -4,6 +4,7 @@ import pytest
 from shapely.geometry import MultiPolygon, Point, Polygon
 
 import uxarray as ux
+from uxarray.errors import GridInvalidError
 from uxarray.io._geopandas import _extract_geometry_info, _gpd_read, _set_crs
 
 def test_read_shpfile(test_data_dir):
@@ -23,6 +24,20 @@ def test_read_shpfile_5poly(test_data_dir):
     """Read a shapefile that consists of 5 polygons of different shapes."""
     uxgrid = ux.Grid.from_file(str(test_data_dir / "shp" / "5poly" / "5poly.shp"))
     assert uxgrid.validate()
+
+def test_read_shpfile_self_touching_ring(test_data_dir):
+    """A polygon whose boundary meets itself at a single vertex acquires a
+    nonconsecutive repeated face corner once that vertex is merged with its
+    coincident duplicate, and is rejected by default."""
+    shp_filename = str(
+        test_data_dir / "shp" / "chicago_neighborhoods" / "chicago_neighborhoods.shp"
+    )
+
+    with pytest.raises(GridInvalidError, match="nonconsecutive repeated corners"):
+        ux.Grid.from_file(shp_filename)
+
+    uxgrid = ux.Grid.from_file(shp_filename, merge_coincident_nodes=False)
+    assert uxgrid.n_face == 101
 
 def test_read_geojson(test_data_dir):
     """Read a geojson file with a few of Chicago buildings.

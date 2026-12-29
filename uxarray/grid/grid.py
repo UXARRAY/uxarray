@@ -394,6 +394,7 @@ class Grid:
         cls,
         filename: str,
         backend: str = "geopandas",
+        merge_coincident_nodes: bool = True,
         **kwargs,
     ):
         """Constructs a ``Grid`` object from a using the read_file method with
@@ -405,6 +406,12 @@ class Grid:
             Path to grid file
         backend : str, default='geopandas'
             Backend to use to read the file, xarray or geopandas.
+        merge_coincident_nodes : bool, default=True
+            Whether to canonicalize coincident node indices in the resulting grid's
+            connectivity. Set to False for GIS files containing a self-touching
+            ring (e.g. a polygon whose boundary meets itself at a single vertex),
+            which would otherwise be rejected as a face with nonconsecutive
+            repeated corners once its touching vertices are merged.
         **kwargs
             In geopandas backend, additional keyword arguments are silently discarded;
             in xarray backend, they are passed to ``xarray.open_dataset``.
@@ -461,7 +468,9 @@ class Grid:
 
         elif backend == "xarray":
             dataset = _open_dataset_with_fallback(filename, **kwargs)
-            return cls.from_dataset(dataset)
+            return cls.from_dataset(
+                dataset, merge_coincident_nodes=merge_coincident_nodes
+            )
 
         else:
             raise ValueError(
@@ -469,7 +478,12 @@ class Grid:
                 f"got {backend!r}, in {cls.__name__}.from_file()"
             )
 
-        return cls(grid_ds, source_grid_spec, source_dims_dict)
+        return cls(
+            grid_ds,
+            source_grid_spec,
+            source_dims_dict,
+            merge_coincident_nodes=merge_coincident_nodes,
+        )
 
     _GEOPANDAS_FILE_EXTENSIONS = frozenset({".shp", ".geojson"})
     # Known geopandas file extensions, used by open_grid() to decide
