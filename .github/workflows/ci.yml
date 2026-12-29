@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
 
       - name: conda_setup (x64)
-        uses: conda-incubator/setup-miniconda@8ee1f361103df19b6f8c8655fd3967a8ecb162d5 # v4.0.1
+        uses: conda-incubator/setup-miniconda@be893c923ea9cf1cf7cd510fbdde27c7e18cbdcb # v4.1.0
         if: matrix.os != 'macos-14'
         with:
           activate-environment: uxarray_build
@@ -51,7 +51,7 @@ jobs:
           miniforge-version: "26.7.2-1"
 
       - name: conda_setup (ARM64)
-        uses: conda-incubator/setup-miniconda@8ee1f361103df19b6f8c8655fd3967a8ecb162d5 # v4.0.1
+        uses: conda-incubator/setup-miniconda@be893c923ea9cf1cf7cd510fbdde27c7e18cbdcb # v4.1.0
         if: matrix.os == 'macos-14'
         with:
           activate-environment: uxarray_build
@@ -95,7 +95,7 @@ jobs:
         - name: environment setup
           id: link-env-setup
           continue-on-error: true
-          uses: mamba-org/setup-micromamba@d7c9bd84e824b79d2af72a2d4196c7f4300d3476 # v3.0.0
+          uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
           with:
             environment-file: ci/docs.yml
             cache-environment: true
@@ -105,7 +105,7 @@ jobs:
 
         - name: retry environment set up if failed
           if: steps.link-env-setup.outcome == 'failure'
-          uses: mamba-org/setup-micromamba@d7c9bd84e824b79d2af72a2d4196c7f4300d3476 # v3.0.0
+          uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
           with:
             download-micromamba: false
             environment-file: ci/docs.yml
