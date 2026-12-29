@@ -168,11 +168,13 @@ Descriptors
    Grid.boundary_node_indices
    Grid.boundary_edge_indices
    Grid.boundary_face_indices
+   Grid.concave
    Grid.edge_node_distances
    Grid.edge_face_distances
    Grid.face_areas
    Grid.face_bounds_lon
    Grid.face_bounds_lat
+   Grid.face_is_concave
    Grid.is_subset
    Grid.global_sphere_coverage
    Grid.max_face_radius

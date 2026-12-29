@@ -201,3 +201,40 @@ def test_small_angle_of_2_vectors_accuracy(theta, rtol):
         expected = _exact_small_angle(u, v)
         assert _small_angle_of_2_vectors(u, v) == pytest.approx(expected, rel=rtol, abs=0.0)
         assert _small_angle_of_2_vectors(v, u) == pytest.approx(expected, rel=rtol, abs=0.0)
+
+
+def test_face_is_concave():
+    """Grid.face_is_concave flags concave faces regardless of orientation or fill values."""
+    node_lon = [0.0, 10.0, 0.0, -10.0, 0.0, 20.0, 20.0]
+    node_lat = [0.0, -10.0, 10.0, -10.0, 3.0, 0.0, 10.0]
+    fill = ux.INT_FILL_VALUE
+    face_node_connectivity = [
+        [0, 5, 6, 2],  # convex quad
+        [2, 6, 5, 0],  # same quad, clockwise
+        [1, 2, 3, 4],  # dart (concave at node 4)
+        [4, 3, 2, 1],  # same dart, clockwise
+        [0, 5, 6, fill],  # triangle with fill value
+    ]
+    grid = ux.Grid.from_topology(
+        node_lon, node_lat, face_node_connectivity, fill_value=fill
+    )
+    assert isinstance(grid.face_is_concave, xr.DataArray)
+    assert grid.face_is_concave.dims == ("n_face",)
+    np.testing.assert_array_equal(
+        grid.face_is_concave.values, [False, False, True, True, False]
+    )
+    assert grid.concave
+
+    convex_grid = ux.Grid.from_topology(node_lon, node_lat, [[0, 5, 6, 2]])
+    assert not convex_grid.concave
+
+
+def test_face_is_concave_existing_meshes(gridpath):
+    """Standard meshes contain no concave faces."""
+    for grid_file in [
+        gridpath("ugrid", "outCSne30", "outCSne30.ug"),
+        gridpath("mpas", "QU", "mesh.QU.1920km.151026.nc"),
+    ]:
+        grid = ux.open_grid(grid_file)
+        assert grid.face_is_concave.size == grid.n_face
+        assert not grid.concave

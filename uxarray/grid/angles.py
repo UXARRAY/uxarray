@@ -77,6 +77,50 @@ def _compute_face_node_angles_convex(
     return result
 
 
+@parallel_njit
+def _compute_face_is_concave(
+    node_x,
+    node_y,
+    node_z,
+    face_node_connectivity,
+    n_nodes_per_face,
+    tol,
+):
+    """Returns whether each face is concave on the sphere, i.e. whether its
+    consecutive great-circle arcs turn in both directions.
+
+    The turn at node b (between a and c) has the sign of det(a, b, c). Turns with
+    ``|det(a, b, c)| <= tol * |b - a| * |c - b|`` (collinear nodes) are ignored.
+    """
+    n_faces = face_node_connectivity.shape[0]
+    result = np.zeros(n_faces, dtype=np.bool_)
+    for i in prange(n_faces):
+        n_nodes = n_nodes_per_face[i]
+        has_pos = False
+        has_neg = False
+        for j in range(n_nodes):
+            ia = face_node_connectivity[i, (j - 1) % n_nodes]
+            ib = face_node_connectivity[i, j]
+            ic = face_node_connectivity[i, (j + 1) % n_nodes]
+            ax, ay, az = node_x[ia], node_y[ia], node_z[ia]
+            bx, by, bz = node_x[ib], node_y[ib], node_z[ib]
+            cx, cy, cz = node_x[ic], node_y[ic], node_z[ic]
+            det = (
+                ax * (by * cz - bz * cy)
+                + ay * (bz * cx - bx * cz)
+                + az * (bx * cy - by * cx)
+            )
+            scale = _numba_norm3((bx - ax, by - ay, bz - az)) * _numba_norm3(
+                (cx - bx, cy - by, cz - bz)
+            )
+            if det > tol * scale:
+                has_pos = True
+            elif det < -tol * scale:
+                has_neg = True
+        result[i] = has_pos and has_neg
+    return result
+
+
 def _compute_equiangle_skewness(face_node_angles, n_nodes_per_face):
     """Returns the equiangle skewness at each face:
         max((Amax - Areg) / (pi - Areg), (Areg - Amin) / Areg)
