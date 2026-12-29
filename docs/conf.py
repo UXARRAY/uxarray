@@ -100,6 +100,8 @@ intersphinx_mapping = {
 
 # Notebook execution (per cell)
 nb_execution_timeout = 120
+nb_execution_raise_on_error = True
+nb_execution_show_tb = True
 
 napoleon_use_admonition_for_examples = True
 napoleon_include_special_with_doc = True
