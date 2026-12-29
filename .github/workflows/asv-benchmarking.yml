@@ -6,8 +6,21 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# Queue, never overlap: each run copies uxarray-asv's results at the start and
+# force-pushes them at the end, so overlapping runs would drop each other's
+# results. A queued run that a newer one replaces loses nothing, since every
+# run benchmarks whatever main is when it starts.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   benchmark:
+    # Same as the job id, so the status-check name does not change.
+    name: benchmark
     runs-on: ubuntu-latest
     # Otherwise only the 6h platform cap stops a runaway range build.
     timeout-minutes: 180
@@ -20,18 +33,19 @@ jobs:
 
     steps:
       - name: Checkout uxarray
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: UXARRAY/uxarray
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Fetch all tags and branches for uxarray
         run: |
           git fetch --all --tags
 
       - name: Checkout uxarray-asv
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: UXARRAY/uxarray-asv
           persist-credentials: false
@@ -40,7 +54,7 @@ jobs:
           path: uxarray-asv
 
       - name: Setup Miniforge
-        uses: conda-incubator/setup-miniconda@v4
+        uses: conda-incubator/setup-miniconda@8ee1f361103df19b6f8c8655fd3967a8ecb162d5 # v4.0.1
         with:
           miniforge-version: "24.1.2-0"
           activate-environment: asv
@@ -51,7 +65,7 @@ jobs:
         shell: bash
 
       - name: Cache environment
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CONDA }}/envs
           key: conda-${{ runner.os }}--${{ runner.arch }}--${{ steps.get-date.outputs.today }}-${{ hashFiles('./ci/asv.yml') }}-${{ env.CACHE_NUMBER }}
@@ -78,13 +92,13 @@ jobs:
       # asv builds benchmarks/env from ci/environment.yml (per asv.conf.json), not
       # ci/asv.yml. No restore-keys: asv reuses a restored env without checking it.
       - name: Cache asv's benchmark environment
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.ASV_DIR }}/env
           key: "asv-env-${{runner.os}}-${{runner.arch}}-${{hashFiles('ci/environment.yml', 'benchmarks/asv.conf.json')}}"
 
       - name: Cache the benchmark fixtures
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.ASV_DIR }}/oQU*.nc
@@ -112,14 +126,17 @@ jobs:
           fi
           cp -r benchmarks/results/ uxarray-asv/
           cd uxarray-asv
-          git config --local user.email "${{ secrets.UXARRAY_ASV_EMAIL }}"
-          git config --local user.name "${{ secrets.UXARRAY_ASV_USER_NAME }}"
+          git config --local user.email "$ASV_EMAIL"
+          git config --local user.name "$ASV_USER_NAME"
           git add results
           git commit -m "[🤖] Update benchmark results"
+        env:
+          ASV_EMAIL: ${{ secrets.UXARRAY_ASV_EMAIL }}
+          ASV_USER_NAME: ${{ secrets.UXARRAY_ASV_USER_NAME }}
 
       - name: Push to uxarray-asv
         if: github.ref == 'refs/heads/main' && github.repository == 'UXARRAY/uxarray'
-        uses: ad-m/github-push-action@master
+        uses: ad-m/github-push-action@881a6320fdb16eb5318c5054f31c218aec2b324c # v1.3.0
         with:
           github_token: ${{ secrets.UXARRAY_ASV_PAT }}
           branch: main
@@ -147,7 +164,7 @@ jobs:
       # Same path and key prefix the PR workflow restores.
       - name: Save recorded durations for PR runs
         if: steps.durations.outputs.found == 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.ASV_DIR }}/results
           key: asv-results-${{ runner.os }}-${{ github.run_id }}

@@ -6,6 +6,11 @@ name: ASV Benchmarking (Comment)
 # run came from a fork PR (where the token is read-only). It only downloads a
 # results artifact and posts text -- it never checks out or executes PR/fork
 # code, which keeps the write token safe. Fixes #1547.
+#
+# The artifact is built by PR code, so nothing in it picks where the comment
+# goes: the target is the open PR whose head matches the run's own head
+# repository, branch and commit. The results text can therefore only ever land
+# on the PR that produced it.
 
 on:
   workflow_run:
@@ -13,18 +18,30 @@ on:
     types:
       - completed
 
-permissions:
-  issues: write
-  pull-requests: write
+permissions: {}
+
+# Serialize per PR branch, so two results landing together cannot both miss
+# the existing comment and post a duplicate. Not one global group: a newer
+# queued run replaces an older queued one, which would drop another PR's
+# comment. Not cancel-in-progress: a run that has started should finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
 
 jobs:
   comment:
     name: Post benchmark comment
     runs-on: ubuntu-latest
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    permissions:
+      issues: write # post/update the benchmark comment
+      pull-requests: write # same, when the target is a PR
+    # workflow_dispatch runs have no PR to comment on.
+    if: >-
+      github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'pull_request'
     steps:
       - name: Download benchmark results artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: asv-benchmark-results-Linux
           path: asv-results
@@ -32,18 +49,41 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Post or update result comment
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const fs = require('fs');
+            const { owner, repo } = context.repo;
 
-            // PR number and results were saved by the benchmark workflow.
-            const issue_number = parseInt(
-              fs.readFileSync('asv-results/pr_number.txt', 'utf8').trim(), 10);
+            // Resolve the PR from the triggering run, never from the artifact.
+            // workflow_run.pull_requests is empty for fork PRs, so search by head.
+            const run = context.payload.workflow_run;
+            const headRepo = run.head_repository;
+            if (!headRepo) {
+              core.notice('The head repository no longer exists; not commenting.');
+              return;
+            }
+            const { data: pulls } = await github.rest.pulls.list({
+              owner,
+              repo,
+              state: 'open',
+              head: `${headRepo.owner.login}:${run.head_branch}`,
+              per_page: 100,
+            });
+            const matches = pulls.filter(pr =>
+              pr.head.sha === run.head_sha
+                && pr.head.repo?.full_name === headRepo.full_name);
+            if (matches.length !== 1) {
+              core.notice(
+                `${matches.length} open PRs have head ${headRepo.full_name}:`
+                + `${run.head_branch} at ${run.head_sha}; not commenting.`);
+              return;
+            }
+            const issue_number = matches[0].number;
+
             const compareResults = fs.readFileSync(
               'asv-results/asv_compare_results.txt', 'utf8');
-            const { owner, repo } = context.repo;
 
             // ASV --split emits one heading and table per nonempty category.
             // Keep unfamiliar output visible rather than silently dropping it.
