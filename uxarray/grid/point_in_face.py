@@ -148,13 +148,36 @@ def _classify_polygon_nodes(q, nodes_idx, node_x, node_y, node_z):
         winding += math.atan2(numerator, denominator)
         u, ul = v, vl
 
-    # The sign of the spherical area fixes the ring orientation independently
-    # of q, including for concave faces. Only the sign is used, so the factor
-    # of 2 in each triangle's solid angle is dropped.
+    # The ring orientation, independent of q, tells a winding around the
+    # interior from one around the antipodal image.
+    orientation = _ring_orientation(nodes_idx, node_x, node_y, node_z)
+    return _LOC_INSIDE if winding * orientation > math.pi else _LOC_OUTSIDE
+
+
+@njit(cache=True)
+def _ring_orientation(nodes_idx, node_x, node_y, node_z):
+    """Orientation of a ring of nodes: ``1`` counterclockwise, ``-1`` clockwise, ``0`` degenerate.
+
+    Counterclockwise means as seen from outside the sphere. The orientation is
+    the sign of the ring's spherical area, summed over a fan of triangles from
+    its first node with the Van Oosterom-Strackee formula
+    ``tan(E / 2) = a . (b x c) / (1 + a . b + b . c + c . a)`` and a
+    compensated triple product. Only the sign is used, so the factor of 2 in
+    each triangle's solid angle is dropped. This is correct for concave faces
+    and for faces with a node on a pole or an edge across one; repeated nodes
+    give degenerate triangles that add nothing.
+
+    Parameters
+    ----------
+    nodes_idx : np.ndarray
+        Ordered node indices into ``node_x``, ``node_y``, ``node_z``.
+    node_x, node_y, node_z : np.ndarray
+        Unit-sphere node coordinates.
+    """
     half_area = 0.0
     ia = nodes_idx[0]
     a = (node_x[ia], node_y[ia], node_z[ia])
-    for i in range(1, n_nodes - 1):
+    for i in range(1, len(nodes_idx) - 1):
         ib = nodes_idx[i]
         ic = nodes_idx[i + 1]
         b = (node_x[ib], node_y[ib], node_z[ib])
@@ -163,7 +186,11 @@ def _classify_polygon_nodes(q, nodes_idx, node_x, node_y, node_z):
         numerator = _normal_dot(n, nl, a)
         denominator = 1.0 + _numba_dot3(a, b) + _numba_dot3(b, c) + _numba_dot3(c, a)
         half_area += math.atan2(numerator, denominator)
-    return _LOC_INSIDE if winding * np.sign(half_area) > math.pi else _LOC_OUTSIDE
+    if half_area > 0.0:
+        return 1
+    if half_area < 0.0:
+        return -1
+    return 0
 
 
 def _point_in_face_from_grid(point: np.ndarray, grid: Grid, fidx: int):
