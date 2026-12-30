@@ -345,22 +345,18 @@ def _construct_face_bounds_array(
             lat_min, lat_max, lon_min, lon_max = _gca_face_bounds(
                 nodes_idx, node_x, node_y, node_z
             )
-            bounds_array[face_idx, 0, 0] = lat_min
-            bounds_array[face_idx, 0, 1] = lat_max
-            bounds_array[face_idx, 1, 0] = lon_min
-            bounds_array[face_idx, 1, 1] = lon_max
-            continue
+        else:
+            (lat_min, lat_max), (lon_min, lon_max) = _construct_face_bounds(
+                nodes_idx,
+                node_x,
+                node_y,
+                node_z,
+                node_lon,
+                node_lat,
+                is_latlonface=is_latlonface,
+                is_GCA_list=is_GCA_list,
+            )
 
-        (lat_min, lat_max), (lon_min, lon_max) = _construct_face_bounds(
-            nodes_idx,
-            node_x,
-            node_y,
-            node_z,
-            node_lon,
-            node_lat,
-            is_latlonface=is_latlonface,
-            is_GCA_list=is_GCA_list,
-        )
         bounds_array[face_idx, 0, 0] = lat_min
         bounds_array[face_idx, 0, 1] = lat_max
         bounds_array[face_idx, 1, 0] = lon_min
