@@ -460,7 +460,10 @@ def _point_in_face_query(
     # inputs cannot overflow or underflow. A zero vector has no direction.
     scales = np.abs(pts).max(axis=1, keepdims=True)
     if not np.all(np.isfinite(scales)) or np.any(scales == 0):
-        raise ValueError("Spherical point queries require finite, nonzero coordinates.")
+        raise ValueError(
+            "Spherical point queries require finite, nonzero vectors "
+            "(all-zero vectors (0, 0, 0) have no direction)."
+        )
     pts = pts / scales
     pts /= np.linalg.norm(pts, axis=1, keepdims=True)
 

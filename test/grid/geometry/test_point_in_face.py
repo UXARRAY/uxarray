@@ -118,8 +118,13 @@ def test_empty_and_undefined_cartesian_queries():
     grid = ux.Grid.from_face_vertices([[0, 0], [10, 0], [5, 10]], latlon=True)
     indices, counts = grid.get_faces_containing_point(np.empty((0, 3)))
     assert indices.shape == (0, 1) and counts.shape == (0,)
-    for points in ([0, 0, 0], [np.nan, 0, 1], [0, np.inf, 0]):
-        with pytest.raises(ValueError, match="finite, nonzero"):
+    # Vectors with zero components (e.g. poles or axis-aligned points) are valid.
+    for valid_point in ([1, 0, 0], [0, 0, 1]):
+        valid_indices, valid_counts = grid.get_faces_containing_point(valid_point)
+        assert valid_indices.shape[0] == 1 and valid_counts.shape == (1,)
+    # Only all-zero vectors and non-finite coordinates are rejected.
+    for points in ([0, 0, 0], [[0, 0, 1], [0, 0, 0]], [np.nan, 0, 1], [0, np.inf, 0]):
+        with pytest.raises(ValueError, match="finite, nonzero vectors"):
             grid.get_faces_containing_point(points)
 
 
