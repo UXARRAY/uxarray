@@ -10,14 +10,12 @@ from uxarray.constants import (
     INT_FILL_VALUE,
     MACHINE_EPSILON,
 )
-from uxarray.grid.intersections import (
-    gca_gca_intersection,
+from uxarray.grid.point_in_face import (
+    _LOC_OUTSIDE,
+    _classify_polygon_nodes,
+    _point_in_face,
 )
-from uxarray.grid.point_in_face import _point_in_face
 from uxarray.utils.imports import _raise_hint_if_optional_deps_missing
-from uxarray.utils.numba_math import (
-    _numba_allclose3,
-)
 from uxarray.utils.parallel import parallel_njit
 
 POLE_POINTS_XYZ = {
@@ -854,6 +852,7 @@ def _pole_point_inside_polygon_cartesian(pole, face_edges_xyz):
 @njit(cache=True)
 def pole_point_inside_polygon(pole, nodes_idx, node_x, node_y, node_z):
     """Determines if a pole point is inside this polygon (the face formed by these nodes).
+    A pole on a vertex or an edge of the polygon counts as inside.
 
     pole : int
         1 for North pole, -1 for South pole
@@ -864,202 +863,13 @@ def pole_point_inside_polygon(pole, nodes_idx, node_x, node_y, node_z):
         Cartesian coordinates of all nodes.
         (This method only uses the values at indices indicated by nodes_idx.)
     """
-    # The idea is to pick a point outside the polygon, draw an edge from there to `pole`
-    # and count the number of intersections between that edge and the polygon's edges.
-    # The `pole` is inside the polygon if and only if the number of intersections is odd.
-    # For fully-north-hemisphere faces and fully-south-hemisphere faces it is easy to pick
-    # such a point; just pick the opposite pole.
-    # For faces crossing the equator, split the test into two pieces, picking the opposite
-    # pole for each piece. (This is a hand-waving explanation but the geometry works out!)
-
     if pole != 1 and pole != -1:
         raise ValueError("Pole must be 1 (North) or -1 (South)")
         # (numba complains about f-strings, so don't put `pole` value in message.)
 
-    pole_z = 1.0 * pole
-
-    # 1: fully in North hemisphere; -1: fully in South hemisphere; 0: polygon crosses equator
-    location = _classify_polygon_location(nodes_idx, node_z)
-
-    if (location == 1 and pole == -1) or (location == -1 and pole == 1):
-        return False
-
-    elif location == -1 or location == 1:
-        intersection_count = _check_pole_ref_edge_intersection(
-            pole_z, nodes_idx, node_x, node_y, node_z, hemisphere_filter=0
-        )
-        return (intersection_count % 2) != 0
-
-    elif location == 0:  # Equator
-        north_intersections = _check_pole_ref_edge_intersection(
-            1.0, nodes_idx, node_x, node_y, node_z, hemisphere_filter=1
-        )
-        south_intersections = _check_pole_ref_edge_intersection(
-            -1.0, nodes_idx, node_x, node_y, node_z, hemisphere_filter=-1
-        )
-
-        return ((north_intersections + south_intersections) % 2) != 0
-
-    else:
-        # (location will always be 1, -1, or 0 from _classify_polygon_location,
-        #  so it should always be handled by cases above.)
-        raise AssertionError(
-            "Internal coding/implementation error: invalid `location`."
-        )
-
-
-@njit(cache=True)
-def _classify_polygon_location(nodes_idx, node_z):
-    """Classify location of this polygon relative to the North and South hemispheres.
-    Returns 1 (-1) if fully in North (South) hemisphere, else 0 (crosses equator).
-
-    nodes_idx : np.ndarray, shape (n_nodes_in_this_face,)
-        Node indices (within node_z) for precisely all nodes in this face.
-    node_z : np.ndarray, shape (n_nodes_total,)
-        Cartesian z-coordinates of all nodes.
-    """
-    n_nodes = len(nodes_idx)
-    north = 0
-    south = 0
-    for idx in nodes_idx:
-        z = node_z[idx]
-        if z > 0:
-            north += 1
-        elif z < 0:
-            south += 1
-    if north == n_nodes:
-        return 1  # North
-    elif south == n_nodes:
-        return -1  # South
-    else:
-        return 0  # Crosses equator
-
-
-@njit(cache=True)
-def _check_pole_ref_edge_intersection(
-    pole_z,
-    nodes_idx,
-    node_x,
-    node_y,
-    node_z,
-    hemisphere_filter=0,
-):
-    """Check the number of intersections of the reference edge with the given edges.
-    The reference edge's first point MUST be the North or South pole.
-
-    Parameters
-    ----------
-    pole_z : float
-        z-coordinate of the pole (1.0 for North, -1.0 for South)
-    nodes_idx : np.ndarray, shape (n_nodes_in_this_face,)
-        Node indices (within node_x, node_y, node_z) for precisely all nodes in this face.
-    node_x, node_y, node_z : np.ndarray, shape (n_nodes_total,)
-        Cartesian coordinates of all nodes.
-    hemisphere_filter : 0, 1, or -1
-        Optional filter to include only some of the edges.
-        If 0, include all edges. This is the default.
-        If 1, only include edges which are at least partially in the North hemisphere.
-        If -1, only include edges which are fully in the South hemisphere.
-
-    Returns
-    -------
-    int
-        Count of intersections, or 1 if the pole lies on an edge of the polygon.
-    """
-    pole_point_xyz = (0.0, 0.0, pole_z)
-    REFERENCE_POINT_EQUATOR_XYZ = (1.0, 0.0, 0.0)
-    ref_edge_xyz = (pole_point_xyz, REFERENCE_POINT_EQUATOR_XYZ)
-    n_nodes = len(nodes_idx)  # number of nodes in this face
-    max_i_node = n_nodes - 1
-
-    intersection_count = 0
-
-    for i in range(n_nodes):
-        i1 = nodes_idx[i]
-        i2 = nodes_idx[i + 1] if i < max_i_node else nodes_idx[0]
-        if hemisphere_filter != 0 and not _edge_in_hemisphere(
-            (node_z[i1], node_z[i2]), hemisphere_filter
-        ):
-            continue
-        n1_xyz = (node_x[i1], node_y[i1], node_z[i1])
-        n2_xyz = (node_x[i2], node_y[i2], node_z[i2])
-        edge_xyz = (n1_xyz, n2_xyz)
-
-        intersections_i = gca_gca_intersection(ref_edge_xyz, edge_xyz)
-        # (Always 2 length-3 tuples; NaNs represent "no intersection point")
-
-        if math.isfinite(intersections_i[0][0]):
-            pointA = intersections_i[0]
-            if _numba_allclose3(pointA, pole_point_xyz, atol=ERROR_TOLERANCE):
-                return (
-                    1  # the pole intersects with this edge! Exit early, for efficiency.
-                )
-            if intersection_count == 0:
-                # allocate array to store intersection points (allocate inside
-                # the loop for efficiency; many faces will have zero intersections.)
-                max_intersections = n_nodes * 2
-                intersection_points = np.empty((max_intersections, 3), dtype=np.float64)
-            intersection_points[intersection_count] = pointA
-            intersection_count += 1
-
-            if math.isfinite(intersections_i[1][0]):
-                # There's a 2nd intersection point!
-                pointB = intersections_i[1]
-                if _numba_allclose3(pointB, pole_point_xyz, atol=ERROR_TOLERANCE):
-                    return 1  # the pole intersects with this edge! Exit early, for efficiency.
-                intersection_points[intersection_count] = pointB
-                intersection_count += 1
-
-    if intersection_count == 0:
-        return 0
-
-    unique_intersection_points = _unique_points(
-        intersection_points[:intersection_count], tolerance=ERROR_TOLERANCE
-    )
-    unique_count = unique_intersection_points.shape[0]
-
-    # If there's only one unique intersection point, check if it matches any edge nodes
-    if unique_count == 1:
-        intersection_point = unique_intersection_points[0]
-        for i in range(n_nodes):
-            i1 = nodes_idx[i]
-            i2 = nodes_idx[i + 1] if i < max_i_node else nodes_idx[0]
-            if hemisphere_filter != 0 and not _edge_in_hemisphere(
-                (node_z[i1], node_z[i2]), hemisphere_filter
-            ):
-                continue
-            n1_xyz = (node_x[i1], node_y[i1], node_z[i1])
-            n2_xyz = (node_x[i2], node_y[i2], node_z[i2])
-
-            if _numba_allclose3(
-                intersection_point, n1_xyz, atol=ERROR_TOLERANCE
-            ) or _numba_allclose3(intersection_point, n2_xyz, atol=ERROR_TOLERANCE):
-                return 0
-
-    return unique_count
-
-
-@njit(cache=True)
-def _edge_in_hemisphere(edge_z, hemisphere):
-    """returns whether the edge with these z coords falls in the given hemisphere.
-    Convention: equator-crossing edges are treated as falling in the North hemisphere.
-    (This convention ensures such edges are not dropped entirely, during
-    _check_pole_ref_edge_intersection.)
-    Edges fully on the equator (z=0 for both nodes) fall in neither hemisphere.
-
-    edge_z : iterable of 2 floats
-        z coordinates of the edge's two endpoints
-    hemisphere : -1 or 1
-        -1 for South hemisphere, 1 for North hemisphere
-    """
-    za, zb = edge_z
-    north = za > 0 or zb > 0
-    if hemisphere == 1:
-        return north
-    elif hemisphere == -1:
-        return (not north) and (za < 0 or zb < 0)
-    else:
-        raise ValueError("hemisphere must be 1 (North) or -1 (South)")
+    pole_xyz = (0.0, 0.0, 1.0 * pole)
+    location = _classify_polygon_nodes(pole_xyz, nodes_idx, node_x, node_y, node_z)
+    return location != _LOC_OUTSIDE
 
 
 def _construct_boundary_edge_indices(edge_face_connectivity):

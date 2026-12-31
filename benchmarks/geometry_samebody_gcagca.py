@@ -3,9 +3,8 @@
 Companion to ``geometry_samebody.py``, which only covers the GCA/constant-latitude
 stack. For more details, see description at top of that file.
 
-gca_gca is the kernel invoked per edge from the njit point-in-polygon crossing
-loop (``uxarray/grid/geometry.py`` ``_check_pole_ref_edge_intersection``), so its allocation
-profile is on the hot path of ``get_faces_containing_point`` and pole detection.
+gca_gca is a per-edge kernel meant for njit loops, so its allocation profile
+matters as much as its arithmetic.
 
 Factoring (identical to ``geometry_samebody.py``)::
 
