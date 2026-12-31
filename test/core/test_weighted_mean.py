@@ -71,7 +71,8 @@ def test_quad_hex_edge_centered(gridpath, test_data_dir):
     # compute the weighted mean
     result = uxds['random_data_edge'].weighted_mean()
 
-    nt.assert_equal(result, expected_weighted_mean)
+    # weighted_mean sums in a different order than numpy, so allow rounding
+    nt.assert_allclose(result.values, expected_weighted_mean.values, rtol=1e-12)
 
     # check can compute weighted mean from UxDataset too:
     result_ds = uxds.weighted_mean()
@@ -186,13 +187,13 @@ def test_weighted_mean_if_provided_weights():
         for weights in [weights_nparr, weights_list, weights_da]:
             weighted_mean = arr.weighted_mean(weights=weights)
             assert weighted_mean.ndim == 0   # arr is 1D; now no dims remain.
-            nt.assert_equal(weighted_mean.item(), expected_weighted_mean)
+            nt.assert_allclose(weighted_mean.item(), expected_weighted_mean, rtol=1e-12)
         # repeat checks but for UxDataset:
         for weights in [weights_nparr, weights_list, weights_da]:
             weighted_mean_ds = ds.weighted_mean(weights=weights)
             weighted_mean = weighted_mean_ds.to_dataarray('variable').isel(variable=0)
             assert weighted_mean.ndim == 0
-            nt.assert_equal(weighted_mean.item(), expected_weighted_mean)
+            nt.assert_allclose(weighted_mean.item(), expected_weighted_mean, rtol=1e-12)
         ## special cases for xr.DataArray and/or chunked weights:
         # wrong dim --> need to crash.
         weights_da_wrongdim = xr.DataArray(weights_nparr, dims=['wrongdim'])
@@ -250,7 +251,7 @@ def test_weighted_mean_doesnt_care_about_dim_order():
     order0_result = arr.weighted_mean()
     order1_result = arr.transpose('n_face', 'time').weighted_mean()
     assert order0_result.dims == ('time',) == order1_result.dims
-    np.allclose(order0_result, order1_result, atol=0, rtol=1e-13)
+    assert np.allclose(order0_result, order1_result, atol=0, rtol=1e-13)
     # ensure correctness even if two dims have same size:
     n_time = arr.sizes['time']
     sliced = arr.isel(n_face=slice(n_time))
@@ -258,4 +259,148 @@ def test_weighted_mean_doesnt_care_about_dim_order():
     order0_result = sliced.weighted_mean()
     order1_result = sliced.transpose('n_face', 'time').weighted_mean()
     assert order0_result.dims == ('time',) == order1_result.dims
-    np.allclose(order0_result, order1_result, atol=0, rtol=1e-13)
+    assert np.allclose(order0_result, order1_result, atol=0, rtol=1e-13)
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_weighted_mean_skips_nan_products(chunked, transpose):
+    """NaN data adds nothing to the weighted sum, while its weight still counts
+    toward the total. A NaN weight counts toward neither."""
+    arr = ux.tutorial.open_dataset("outCSne30-timeseries")['psi']
+    values = arr.values.copy()
+    rng = np.random.default_rng(0)
+    values[rng.random(values.shape) < 0.1] = np.nan
+    values[0] = np.nan   # a time step with no valid face at all
+    arr = arr.copy(data=values)
+    weights = rng.random(arr.sizes['n_face'])
+    weights[::7] = np.nan
+
+    if transpose:
+        arr = arr.transpose('n_face', 'time')
+    if chunked:
+        arr = arr.chunk(n_face=1000)
+
+    areas = arr.uxgrid.face_areas.values
+    expected_area = np.nansum(values * areas, axis=1) / areas.sum()
+    expected_weights = np.nansum(values * weights, axis=1) / np.nansum(weights)
+
+    result_area = arr.weighted_mean()
+    result_weights = arr.weighted_mean(weights=weights)
+    assert (result_area.chunks is not None) == chunked
+    assert result_area.dims == ('time',)
+    nt.assert_allclose(result_area.values, expected_area, rtol=1e-12)
+    nt.assert_allclose(result_weights.values, expected_weights, rtol=1e-12)
+    assert result_area.values[0] == 0
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_weighted_mean_inf_data(chunked):
+    """Infinite data, e.g. from a division by zero, carries into the mean,
+    and opposite infinities give NaN."""
+    arr = ux.tutorial.open_dataset("outCSne30-timeseries")['psi']
+    values = arr.values.copy()
+    values[0, 10] = np.inf
+    values[1, 10] = -np.inf
+    values[2, [10, 20]] = [np.inf, -np.inf]
+    values[3, 10] = np.nan   # NaN beside inf is skipped, inf still carries
+    values[3, 20] = np.inf
+    arr = arr.copy(data=values)
+    if chunked:
+        arr = arr.chunk(n_face=1000)
+
+    result = arr.weighted_mean().values
+    assert result[0] == np.inf
+    assert result[1] == -np.inf
+    assert np.isnan(result[2])
+    assert result[3] == np.inf
+    areas = arr.uxgrid.face_areas.values
+    nt.assert_allclose(result[4:], (values[4:] @ areas) / areas.sum(), rtol=1e-12)
+
+
+SPECIAL = {"one": 1.0, "zero": 0.0, "nan": np.nan, "inf": np.inf, "-inf": -np.inf}
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("weight", ["one", "zero", "nan", "inf"])
+@pytest.mark.parametrize("datum", list(SPECIAL))
+def test_weighted_mean_special_values_skip_nan_products(datum, weight, chunked):
+    """A product that is NaN -- a NaN factor, or 0 * inf -- drops out of the
+    weighted sum, so inf data with zero or NaN weight adds nothing, as with
+    the skipna sum ``(data * weights).sum()``."""
+    ds = ux.tutorial.open_dataset('quad-hexagon-random-face')
+    arr = ds[next(iter(ds.data_vars))]
+    values = np.array([2.0, SPECIAL[datum], 3.0, 4.0])
+    weights = np.array([1.0, SPECIAL[weight], 1.0, 1.0])
+    arr = arr.copy(data=values)
+    if chunked:
+        arr = arr.chunk(n_face=2)
+
+    with np.errstate(invalid="ignore"):
+        expected = np.nansum(values * weights) / np.nansum(weights)
+    nt.assert_allclose(arr.weighted_mean(weights=weights).values, expected, rtol=1e-12)
+
+
+def test_weighted_mean_bool_int_and_timedelta_data():
+    """Bool and narrow integer data add up as in ``np.sum``, in the default
+    integer rather than in their own dtype, and timedelta data still works."""
+    uxds = ux.tutorial.open_dataset("outCSne30-timeseries")
+    psi = uxds["psi"].isel(time=0)
+    north = uxds.uxgrid.face_lat.values > 0
+
+    above = psi > 30
+    expected = above.values[north].sum() / north.sum()
+    nt.assert_allclose(above.weighted_mean(weights=north).item(), expected, rtol=1e-12)
+
+    counts = (psi * 100).astype("int16")
+    assert counts.values[north].sum() > np.iinfo(np.int16).max
+    expected = counts.values[north].astype(np.int64).sum() / north.sum()
+    nt.assert_allclose(counts.weighted_mean(weights=north).item(), expected, rtol=1e-12)
+
+    hours = np.where(north, 3, 1).astype("timedelta64[h]").astype("timedelta64[ns]")
+    since_rain = psi.copy(data=hours)
+    mean = since_rain.weighted_mean()
+    assert mean.dtype == np.dtype("timedelta64[ns]")
+    assert mean.values / np.timedelta64(1, "h") == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("weights_dtype", [None, "bool", "int16", "float32"])
+@pytest.mark.parametrize(
+    "dtype", ["bool", "int8", "int16", "uint8", "uint64", "float16", "float32", "complex64"]
+)
+def test_weighted_mean_dtypes_match_product_sum(dtype, weights_dtype, chunked):
+    """Same value and dtype as ``(data * weights).sum() / weights.sum()``."""
+    arr = ux.tutorial.open_dataset("outCSne30-timeseries")['psi'].isel(time=slice(0, 3))
+    rng = np.random.default_rng(0)
+    arr = arr.copy(data=rng.integers(0, 4, arr.shape).astype(dtype))
+    n_face = arr.sizes['n_face']
+    if weights_dtype is None:
+        weights = None
+        weights_da = xr.DataArray(arr.uxgrid.face_areas.values, dims=('n_face',))
+    else:
+        weights = rng.integers(0, 5, n_face).astype(weights_dtype)
+        weights_da = xr.DataArray(weights, dims=('n_face',))
+    if chunked:
+        arr = arr.chunk(n_face=1000)
+
+    expected = ((arr * weights_da).sum('n_face') / weights_da.sum()).compute()
+    result = arr.weighted_mean(weights=weights).compute()
+    assert result.dtype == expected.dtype
+    rtol = 2e-3 if dtype == "float16" else 3e-7
+    nt.assert_allclose(result.values, expected.values, rtol=rtol)
+
+
+def test_weighted_grid_sum_float32_accumulates_in_float64():
+    """A long float32 axis adds up about as accurately as ``np.sum``'s
+    pairwise sum; a running float32 sum would be off by ~1e-5 here."""
+    from uxarray.utils.computing import _skipna_dot_numpy
+
+    rng = np.random.default_rng(0)
+    values = rng.random((2, 2_000_000)).astype(np.float32) + 280
+    weights = rng.random(2_000_000).astype(np.float32)
+    exact = values.astype(np.float64) @ weights.astype(np.float64)
+
+    result = _skipna_dot_numpy(values, weights)
+    assert result.dtype == np.float32
+    nt.assert_allclose(result, exact, rtol=1e-6)
